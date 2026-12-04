@@ -2,8 +2,8 @@
 # BundleSDL.cmake POST_BUILD step) on a GitHub-hosted Apple Silicon runner
 # and attaches it to the release as Pacific-Squadron-<ver>-macos-arm64.zip.
 #
-# Triggers automatically when a release is published (alongside the Linux
-# artifacts packed locally), and manually via "Run workflow" with a tag --
+# Triggers automatically when a release is published (alongside the Windows
+# and Linux workflows), and manually via "Run workflow" with a tag --
 # use that to (re)attach a build to an existing release.
 name: macOS release build
 

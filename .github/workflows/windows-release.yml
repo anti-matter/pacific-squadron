@@ -7,10 +7,9 @@
 # MinGW and Chocolatey's NSIS -- the current windows-2025 image ships
 # neither Scoop nor NSIS.
 #
-# Triggers automatically when a release is published (alongside the macOS
-# workflow and the locally packed Linux artifacts), and manually via
-# "Run workflow" with a tag -- use that to (re)attach a build to an
-# existing release.
+# Triggers automatically when a release is published (alongside the macOS and
+# Linux workflows), and manually via "Run workflow" with a tag -- use that to
+# (re)attach a build to an existing release.
 name: Windows release build
 
 on:

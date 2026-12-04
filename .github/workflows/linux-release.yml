@@ -1,0 +1,164 @@
+# Builds the self-contained Linux release -- zip/tarball via CPack and the
+# single-file AppImage, both cut from the same staged install tree with the
+# bundled SDL3 under an $ORIGIN rpath (cmake/BundleSDLUnix.cmake) -- and
+# attaches all four artifacts to the release:
+#   pacific-squadron-<ver>-linux-x86_64.zip / .tar.gz
+#   Pacific-Squadron-<ver>-x86_64.AppImage (+ the .AppImage.zsync for
+#   AppImageUpdate/Gearlever/zypper)
+#
+# SDL3 ships no prebuilt Linux binaries, so this workflow builds it from the
+# official source release -- the same version pin as the Windows workflow, so
+# bump the two together. appimagetool comes from the maintained
+# AppImage/appimagetool repo (NEVER the archived AppImageKit one -- its
+# runtime needs libfuse; see cmake/MakeAppImage.cmake).
+#
+# ubuntu-24.04: the 22.04 image is deprecated (retired April 2027), and 24.04
+# is the newest LTS whose glibc (2.39) is still older than every mainstream
+# distro's -- binaries only run where glibc is at least as new as the build
+# machine's, so that's the point of this runner choice.
+#
+# Triggers automatically when a release is published (alongside the macOS and
+# Windows workflows), and manually via "Run workflow" with a tag -- use that
+# to (re)attach a build to an existing release.
+name: Linux release build
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to attach the build to (e.g. v1.0.0)
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  SDL_VERSION: 3.4.18 # bump together with the Windows workflow's pin
+  APPIMAGETOOL_VERSION: 1.9.1
+
+jobs:
+  build-linux:
+    runs-on: ubuntu-24.04
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          # The dev packages mirror the list SDL3's own CI installs for its
+          # Ubuntu jobs, so every video/audio/input backend compiles into the
+          # bundled library (a backend missing at build time stays missing on
+          # every user system). zsync provides zsyncmake -- appimagetool uses
+          # it to emit the .zsync update file. appstream provides
+          # appstreamcli, which MakeAppImage.cmake uses to validate the
+          # metainfo offline during packing.
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build git pkg-config wget unzip \
+            libasound2-dev libpulse-dev libaudio-dev libjack-dev \
+            libsndio-dev libusb-1.0-0-dev \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev \
+            libxfixes-dev libxi-dev libxss-dev libxtst-dev \
+            libwayland-dev libxkbcommon-dev libdrm-dev libgbm-dev \
+            libgl1-mesa-dev libgles2-mesa-dev libegl1-mesa-dev \
+            libdbus-1-dev libibus-1.0-dev libudev-dev \
+            fcitx-libs-dev libfribidi-dev \
+            appstream zsync
+
+      - name: Download SDL3 (official source release) and appimagetool
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/sdl3.tar.gz" \
+            "https://github.com/libsdl-org/SDL/releases/download/release-${SDL_VERSION}/SDL3-${SDL_VERSION}.tar.gz"
+          tar -xzf "$RUNNER_TEMP/sdl3.tar.gz" -C "$RUNNER_TEMP"
+          # On PATH before configure: the top-level find_program(APPIMAGETOOL)
+          # runs there, and the appimage target forwards the found path
+          # explicitly (script mode does not read the build cache).
+          curl -fsSL -o "$RUNNER_TEMP/appimagetool" \
+            "https://github.com/AppImage/appimagetool/releases/download/${APPIMAGETOOL_VERSION}/appimagetool-x86_64.AppImage"
+          chmod +x "$RUNNER_TEMP/appimagetool"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+
+      - name: Build and install SDL3
+        run: |
+          # SDL_SHARED defaults ON; the game and the packages link the shared
+          # library so BundleSDLUnix.cmake can copy it under its SONAME.
+          cmake -S "$RUNNER_TEMP/SDL3-${SDL_VERSION}" \
+            -B "$RUNNER_TEMP/sdl3-build" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/sdl3-install"
+          cmake --build "$RUNNER_TEMP/sdl3-build" -j "$(nproc)"
+          cmake --install "$RUNNER_TEMP/sdl3-build"
+
+      - name: Configure
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/sdl3-install"
+
+      - name: Build
+        run: cmake --build build -j "$(nproc)"
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Audit ISA pin (must stay baseline/v2, no AVX requirement)
+        run: |
+          readelf -n build/pacific-squadron
+          if readelf -n build/pacific-squadron | grep -E "ISA needed.*v[34]"; then
+            echo "::error::binary requires AVX+ ISA levels; the -Wl,-z,x86-64-v2 pin regressed (see AGENTS.md)"
+            exit 1
+          fi
+
+      - name: Package (CPack zip + tarball, AppImage + .zsync)
+        run: |
+          cpack --config build/CPackConfig.cmake
+          cmake --build build --target appimage
+          for f in build/pacific-squadron-*-linux-x86_64.zip \
+                   build/pacific-squadron-*-linux-x86_64.tar.gz \
+                   build/Pacific-Squadron-*-x86_64.AppImage \
+                   build/Pacific-Squadron-*-x86_64.AppImage.zsync; do
+            ls -la "$f"
+          done
+
+      - name: Smoke-test the artifacts headlessly
+        run: |
+          # Each run boots the real game loop for a few sim seconds and exits
+          # 0; the dummy video driver keeps it display-free.
+          SDL_VIDEODRIVER=dummy WWII_SMOKE=5 ./build/pacific-squadron
+          # Extracted zip: proves the bundled SDL3 + $ORIGIN rpath resolve
+          # outside the build tree.
+          pkg="$RUNNER_TEMP/pkgtest"
+          unzip -q build/pacific-squadron-*-linux-x86_64.zip -d "$pkg"
+          sdl3line=$(ldd "$pkg"/*/bin/pacific-squadron | grep libSDL3)
+          echo "$sdl3line"
+          case "$sdl3line" in
+            *"$pkg"*) ;;
+            *) echo "::error::the packaged binary did not resolve the bundled SDL3"
+               exit 1 ;;
+          esac
+          (cd "$pkg" && SDL_VIDEODRIVER=dummy WWII_SMOKE=5 ./bin/pacific-squadron)
+          # AppImage: APPIMAGE_EXTRACT_AND_RUN lets the type2 runtime run
+          # without FUSE, exactly as on FUSE-less user systems.
+          APPIMAGE_EXTRACT_AND_RUN=1 SDL_VIDEODRIVER=dummy WWII_SMOKE=5 \
+            build/Pacific-Squadron-*-x86_64.AppImage
+
+      - name: Attach to the release
+        run: |
+          shopt -s nullglob
+          assets=(
+            build/pacific-squadron-*-linux-x86_64.zip
+            build/pacific-squadron-*-linux-x86_64.tar.gz
+            build/Pacific-Squadron-*-x86_64.AppImage
+            build/Pacific-Squadron-*-x86_64.AppImage.zsync
+          )
+          for a in "${assets[@]}"; do echo "asset: $a"; done
+          if [ "${#assets[@]}" -ne 4 ]; then
+            echo "::error::expected 4 artifacts, found ${#assets[@]}"
+            exit 1
+          fi
+          gh release upload "$TAG" "${assets[@]}" --clobber
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

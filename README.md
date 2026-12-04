@@ -177,6 +177,14 @@ only run where glibc is at least as new as the build machine's — a container
 build is the usual answer, and both artifact families should come from the
 same one.
 
+**Linux releases**: `.github/workflows/linux-release.yml` builds all four
+artifacts from a single staged install tree on an `ubuntu-24.04` runner (an
+LTS whose glibc is still older than every mainstream distro's) when a release
+is published, and attaches them automatically — SDL3 is compiled from the
+official source release there, since no prebuilt Linux SDL3 binaries exist.
+To (re)attach a build to an existing release, run the workflow manually
+("Run workflow") with its tag. The local commands above stay the dev loop.
+
 At startup the
 game disables SDL's HIDAPI-libusb fallback (the hidraw backend covers normal
 desktop gamepads); on hosts with unresponsive USB devices the libusb scan can

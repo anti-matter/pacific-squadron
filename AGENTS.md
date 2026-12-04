@@ -91,10 +91,25 @@ publishing a GitHub release triggers a `macos-latest` (arm64) build that zips
 the `.app` with `ditto -c -k --keepParent` and `gh release upload`s
 `Pacific-Squadron-<ver>-macos-arm64.zip`. SDL3 embedding needs no CI-specific
 handling — it is the POST_BUILD bundler. Re-run manually (workflow_dispatch,
-tag input) to re-attach after a broken build. The macOS and Windows release
-workflows (`.github/workflows/windows-release.yml`, same trigger/dispatch
-pattern, attaches the zip + NSIS installer) are the only CI; Linux artifacts
-stay locally packed (cpack + appimage target).
+tag input) to re-attach after a broken build. The Windows and Linux release
+workflows (`.github/workflows/windows-release.yml`,
+`.github/workflows/linux-release.yml`, same trigger/dispatch pattern) attach
+the zip + NSIS installer and the four Linux artifacts respectively; together
+the three are the only CI.
+
+**Linux release assets come from CI too**
+(`.github/workflows/linux-release.yml`): publishing a GitHub release triggers
+an `ubuntu-24.04` build (22.04 runners are deprecated; 24.04's glibc 2.39 is
+still older than every mainstream distro's) that builds SDL3 3.4.18 from the
+official source release (no prebuilt Linux SDL3 exists — the version pin is
+kept in lockstep with the Windows workflow; bump both together), runs ctest,
+audits the ISA pin with `readelf -n` (fails on any v3/v4 ISA requirement),
+packages via cpack + the appimage target, smoke-runs all three artifact forms
+headlessly (`WWII_SMOKE` + dummy video, incl. the extracted zip and the
+AppImage via `APPIMAGE_EXTRACT_AND_RUN=1`), and `gh release upload`s
+`pacific-squadron-<ver>-linux-x86_64.{zip,tar.gz}` +
+`Pacific-Squadron-<ver>-x86_64.AppImage{,.zsync}`. Local packing (below) is
+still the dev loop; CI is what publishes.
 
 **Release artifacts (Linux)** come from the same staged install tree:
 `cpack --config build/CPackConfig.cmake -G "TGZ;ZIP"` (run from the repo
@@ -119,7 +134,8 @@ builds). See README "Linux distributions".
   list — and glibc's loader then refused to start it on CPUs without AVX
   ("CPU ISA level is lower than required"). The pin keeps the note at
   baseline/v2 regardless of build machine; verify with
-  `readelf -n build/pacific-squadron` after any release build. (The
+  `readelf -n build/pacific-squadron` after any release build (the
+  linux-release.yml workflow audits this and fails the run on v3/v4). (The
   `x86-64-baseline` flag is NOT usable: binutils 2.47 crashes in
   `_bfd_x86_elf_merge_gnu_properties` when given it.)
 
