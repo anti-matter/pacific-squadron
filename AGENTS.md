@@ -455,9 +455,14 @@ the finale is a distinct boss (index 9).
   `CPACK_RESOURCE_FILE_README/LICENSE`** (installer-only), which is why the
   archive-root README + SDL license travel via a staged `pkgroot/` dir in
   `CPACK_INSTALLED_DIRECTORIES`; and `cmake --install` has no `--destdir`
-  flag — pass `DESTDIR=` in the environment (what `MakeAppImage.cmake` does).
-  Also: script mode (`cmake -P`) does not read the build cache, so the
-  `appimage` target forwards `-DAPPIMAGETOOL=` explicitly.
+  flag — pass `DESTDIR=` in the environment. Never hand it that way with
+  `execute_process(... ENVIRONMENT ...)`: that keyword only exists since
+  CMake **4.4**, and older versions pass it through to the child as a literal
+  argument (the first Linux CI run died exactly there — noble ships 3.28).
+  Use `cmake -E env VAR=... cmd` for every environment handoff in scripts
+  that must run on the supported 3.20+ range (what `MakeAppImage.cmake`
+  does). Also: script mode (`cmake -P`) does not read the build cache, so
+  the `appimage` target forwards `-DAPPIMAGETOOL=` explicitly.
 
 - **AppImage packaging metadata**: the install tree carries AppStream
   metainfo (`packaging/io.github.anti_matter.pacific_squadron.appdata.xml.in`,

@@ -6,10 +6,17 @@
 #        -DARCH=<arch> -DVERSION=<ver> [-DAPPIMAGE_UPDATE_INFO=<str>]
 #        -P cmake/MakeAppImage.cmake
 #
-# Steps: stage `cmake --install --prefix /usr --destdir <AppDir>` (which
-# already carries the bundled SDL3 via the $ORIGIN rpath and the assets +
-# .desktop + hicolor icons), add the AppRun launcher and the AppDir-root
-# .desktop/icon that appimagetool expects, then fuse it into one file.
+# Steps: stage `cmake --install --prefix /usr` with DESTDIR=<AppDir> in the
+# child's environment (which already carries the bundled SDL3 via the $ORIGIN
+# rpath and the assets + .desktop + hicolor icons), add the AppRun launcher
+# and the AppDir-root .desktop/icon that appimagetool expects, then fuse it
+# into one file.
+#
+# Portability: `cmake --install` has no --destdir flag (DESTDIR is
+# environment-only), and execute_process's own ENVIRONMENT keyword only
+# exists since CMake 4.4 -- older versions pass it through to the child as a
+# literal argument. This repo supports CMake 3.20+, so every environment
+# handoff here goes through `cmake -E env` instead, which works on all of them.
 #
 # appimagetool is a standalone static binary (not packaged by distros) from
 # the maintained AppImage/appimagetool repo -- NOT the archived AppImageKit
@@ -45,11 +52,12 @@ endif()
 
 set(APP_DIR "${BUILD_DIR}/appimage")
 
-# 1. Fresh staged tree: AppDir/usr/{bin,share,lib}
+# 1. Fresh staged tree: AppDir/usr/{bin,share,lib}. DESTDIR rides in the
+# child's environment via `cmake -E env` (see the portability note above).
 file(REMOVE_RECURSE "${APP_DIR}")
-execute_process(COMMAND "${CMAKE_COMMAND}" --install "${BUILD_DIR}"
+execute_process(COMMAND "${CMAKE_COMMAND}" -E env "DESTDIR=${APP_DIR}"
+                "${CMAKE_COMMAND}" --install "${BUILD_DIR}"
                 --prefix /usr
-                ENVIRONMENT "DESTDIR=${APP_DIR}"
                 RESULT_VARIABLE ps_rc)
 if(NOT ps_rc EQUAL 0)
     message(FATAL_ERROR "staging install failed (${ps_rc}); build first")
@@ -111,10 +119,13 @@ file(MAKE_DIRECTORY "${ps_out_dir}")
 # VERSION makes the tool stamp X-AppImage-Version into the root desktop
 # file, which is where app-integration daemons read the package version.
 # -n: skip appimagetool's own (online) AppStream check -- done above.
-execute_process(COMMAND "${APPIMAGETOOL}" ${ps_runtime} ${ps_update} -n "${APP_DIR}" "${OUT}"
-                ENVIRONMENT "ARCH=${ARCH}"
-                ENVIRONMENT "VERSION=${VERSION}"
-                ENVIRONMENT "APPIMAGE_EXTRACT_AND_RUN=1"
+# ARCH/VERSION/APPIMAGE_EXTRACT_AND_RUN ride in the child's environment via
+# `cmake -E env` (the execute_process ENVIRONMENT keyword needs cmake 4.4+).
+execute_process(COMMAND "${CMAKE_COMMAND}" -E env
+                "ARCH=${ARCH}"
+                "VERSION=${VERSION}"
+                "APPIMAGE_EXTRACT_AND_RUN=1"
+                "${APPIMAGETOOL}" ${ps_runtime} ${ps_update} -n "${APP_DIR}" "${OUT}"
                 RESULT_VARIABLE ps_rc)
 if(NOT ps_rc EQUAL 0)
     message(FATAL_ERROR "appimagetool failed (${ps_rc})")
