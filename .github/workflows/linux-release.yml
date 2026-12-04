@@ -132,14 +132,18 @@ jobs:
           # outside the build tree.
           pkg="$RUNNER_TEMP/pkgtest"
           unzip -q build/pacific-squadron-*-linux-x86_64.zip -d "$pkg"
-          sdl3line=$(ldd "$pkg"/*/bin/pacific-squadron | grep libSDL3)
+          # The CPack zip wraps the tree in a top-level dir (the
+          # CPACK_PACKAGE_FILE_NAME wrapper), so resolve the exe explicitly
+          # instead of assuming $pkg/bin.
+          exe=("$pkg"/*/bin/pacific-squadron)
+          sdl3line=$(ldd "${exe[0]}" | grep libSDL3)
           echo "$sdl3line"
           case "$sdl3line" in
             *"$pkg"*) ;;
             *) echo "::error::the packaged binary did not resolve the bundled SDL3"
                exit 1 ;;
           esac
-          (cd "$pkg" && SDL_VIDEODRIVER=dummy WWII_SMOKE=5 ./bin/pacific-squadron)
+          (cd "${exe[0]%/*}/.." && SDL_VIDEODRIVER=dummy WWII_SMOKE=5 ./bin/pacific-squadron)
           # AppImage: APPIMAGE_EXTRACT_AND_RUN lets the type2 runtime run
           # without FUSE, exactly as on FUSE-less user systems.
           APPIMAGE_EXTRACT_AND_RUN=1 SDL_VIDEODRIVER=dummy WWII_SMOKE=5 \
