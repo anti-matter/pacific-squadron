@@ -112,6 +112,16 @@ builds). See README "Linux distributions".
 `cmake/BundleSDLUnix.cmake` copies libSDL3 under its SONAME to
 `<prefix>/lib/pacific-squadron` and the install rpath is
 `$ORIGIN/../lib/pacific-squadron`.
+- **Linux executables are ISA-pinned to x86-64-v2**
+  (`-Wl,-z,x86-64-v2` on the `pacific-squadron` target). The v1.0.1 release
+  AppImage shipped `x86 ISA needed: v2,v3,v4` — stamped by that build
+  machine's toolchain, apparently merged from the bundled SDL3's used-note
+  list — and glibc's loader then refused to start it on CPUs without AVX
+  ("CPU ISA level is lower than required"). The pin keeps the note at
+  baseline/v2 regardless of build machine; verify with
+  `readelf -n build/pacific-squadron` after any release build. (The
+  `x86-64-baseline` flag is NOT usable: binutils 2.47 crashes in
+  `_bfd_x86_elf_merge_gnu_properties` when given it.)
 
 **Version**: `major.minor.bugfix` lives only in `project(wwii_fighter VERSION
 …)` at the top of `CMakeLists.txt`. Bump that one line, re-run `cmake -S . -B

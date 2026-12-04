@@ -84,6 +84,20 @@ target_link_libraries(pacific-squadron PRIVATE
 target_compile_features(pacific-squadron PRIVATE cxx_std_20)
 target_set_warnings_runtime(pacific-squadron)
 
+# Pin the executable's x86 ISA level so the ELF's "x86 ISA needed" note stays
+# within v2 (SSE4.2, 2008+) no matter which linker/build machine stamps it.
+# The v1.0.1 release AppImage shipped needed: v2,v3,v4 (merged in from the
+# bundled SDL3's used-note list by that build machine's toolchain), and glibc's
+# loader refused to start it on CPUs without AVX ("CPU ISA level is lower than
+# required"). The game's own code is baseline-only; -z x86-64-v2 is the
+# widest level binutils reliably stamps (the x86-64-baseline flag crashes
+# binutils 2.47's _bfd_x86_elf_merge_gnu_properties). Verify after building a
+# release: readelf -n <exe> must show "x86 ISA needed: x86-64-baseline" or
+# "...-v2" only. If a future compiler emits v3+ code, the link fails loudly
+# here rather than shipping an unloadable binary.
+target_link_options(pacific-squadron PRIVATE
+    $<$<PLATFORM_ID:Linux>:-Wl,-z,x86-64-v2>)
+
 # Build identity: git hash baked into the binary (debug startup log).
 add_custom_target(buildinfo ALL
     COMMAND ${CMAKE_COMMAND}
