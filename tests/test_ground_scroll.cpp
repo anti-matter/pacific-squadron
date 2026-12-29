@@ -1,5 +1,6 @@
 #include "test_framework.h"
 
+#include "game/Game.h"
 #include "game/GameData.h"
 #include "game/Simulation.h"
 
@@ -87,7 +88,8 @@ void test_ground_scroll_anchor() {
     CHECK(samples >= 3 * 60);   // all three turrets tracked on-screen
     CHECK(slip < 0.02f);        // welded to the terrain
 
-    // Hard difficulty (speedMul 1.1): terrain and units must match too.
+    // Shipped v1.0.x Hard constants (speedMul 1.1): terrain and units
+    // must match too.
     run(DifficultyMods{1.25f, 0.72f, 1.1f}, slip, samples);
     CHECK(samples >= 3 * 60);
     CHECK(slip < 0.02f);
@@ -96,6 +98,15 @@ void test_ground_scroll_anchor() {
     run(DifficultyMods{0.8f, 1.35f, 0.9f}, slip, samples);
     CHECK(samples >= 3 * 60);
     CHECK(slip < 0.02f);
+
+    // v1.1.0: the ACTUAL ladder at every tier (revised Hard speedMul 1.2,
+    // new Ace 1.3) stays welded to the terrain clock.
+    for (Difficulty d : {Difficulty::Easy, Difficulty::Normal,
+                         Difficulty::Hard, Difficulty::Ace}) {
+        run(Game::modsFor(d), slip, samples);
+        CHECK(samples >= 3 * 60);
+        CHECK(slip < 0.02f);
+    }
 
     // The director clock is the single source of truth for the world speed.
     Simulation sim(data);

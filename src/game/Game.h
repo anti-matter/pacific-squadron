@@ -57,7 +57,21 @@ struct GameEvent {
     int value = 0;
 };
 
-enum class Difficulty : std::uint8_t { Easy = 0, Normal = 1, Hard = 2 };
+// Difficulty tiers. The numeric values are persisted in settings.json and
+// must never be renumbered; Ace was appended in v1.1.0.
+enum class Difficulty : std::uint8_t { Easy = 0, Normal = 1, Hard = 2, Ace = 3 };
+
+// Number of difficulty tiers (settings values outside [0, kDifficultyCount)
+// are invalid).
+inline constexpr int kDifficultyCount = 4;
+
+// Convert a persisted/entered integer to a Difficulty. Anything outside the
+// defined range (corrupt settings file, newer save read by an older build)
+// falls back to Normal instead of indexing out of bounds.
+Difficulty difficultyFromInt(int v);
+
+// Display name for a tier (upper-case, ASCII-only for the stroke font).
+const char* difficultyName(Difficulty d);
 
 // One high-score row: classic 3-letter arcade initials.
 struct HighScoreEntry {
@@ -128,6 +142,10 @@ public:
     // Smoke-harness paging into a specific HELP catalog page.
     void debugSetHelpPage(int p) { helpPage_ = p; }
 
+    // Difficulty -> simulation modifiers. Public so tests can pin the
+    // tuning ladder; the values are the single source of truth.
+    static DifficultyMods modsFor(Difficulty d);
+
 private:
     void enterState(GameState s);
     void startGame();
@@ -135,7 +153,6 @@ private:
     void finishStage();
     void gameOver();
     void processSimEvents();
-    static DifficultyMods modsFor(Difficulty d);
     bool pressed(bool now, bool& prev);
 
     const GameData& data_;

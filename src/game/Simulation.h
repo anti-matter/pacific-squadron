@@ -103,8 +103,14 @@ enum class WeaponClass : std::uint8_t { Gun, Spread, Cannon, Rocket };
 
 struct DifficultyMods {
     float hpMul = 1.0f;
-    float rateMul = 1.0f;    // enemy fire interval multiplier (higher = slower)
-    float speedMul = 1.0f;
+    float rateMul = 1.0f;      // enemy fire interval multiplier (higher = slower)
+    float speedMul = 1.0f;     // enemy movement + world scroll multiplier
+    // v1.1.0 additions. Both default to 1.0 (= the pre-v1.1.0 behaviour),
+    // so Easy/Normal keep their shipped tuning untouched.
+    float shotSpeedMul = 1.0f;    // enemy projectile SPEED multiplier
+                                  // (applied once, in spawnShot)
+    float bossPressureMul = 1.0f; // interval multiplier for boss air sorties
+                                  // and phase extra weapons (lower = more)
 };
 
 struct PlayerStateView {
@@ -197,6 +203,44 @@ public:
     // last hull hit had just connected (drives the StageComplete transition).
     void debugKillBosses();
 
+    // ---- power-up eligibility (v1.1.0; deterministic, sim-side) ----
+    // A power-up may only spawn (and only be collected) when taking it
+    // genuinely benefits the player. Spawn-time queries additionally count
+    // uncollected copies of the same limited-capacity item already on
+    // screen, so pending drops can never overshoot the bomb/repair/weapon
+    // level caps.
+    bool canBenefitFromPowerup(PowerupKind kind) const;
+
+    // Candidate masks over PowerupKind for pickEligiblePowerup().
+    static constexpr std::uint32_t kindBit(PowerupKind k) {
+        return 1u << static_cast<unsigned>(k);
+    }
+    // (Masks are spelled as raw shifts: an in-class initializer cannot
+    // call kindBit() before the class definition is complete.)
+    static constexpr std::uint32_t kWeaponFamilyMask =
+        (1u << static_cast<unsigned>(PowerupKind::WeaponUp)) |
+        (1u << static_cast<unsigned>(PowerupKind::Spread)) |
+        (1u << static_cast<unsigned>(PowerupKind::Cannon)) |
+        (1u << static_cast<unsigned>(PowerupKind::Rocket));
+    static constexpr std::uint32_t kAllPowerupsMask =
+        kWeaponFamilyMask |
+        (1u << static_cast<unsigned>(PowerupKind::Bomb)) |
+        (1u << static_cast<unsigned>(PowerupKind::Repair)) |
+        (1u << static_cast<unsigned>(PowerupKind::Life));
+
+    // Weighted-random pick (the shipped drop weights) among the ELIGIBLE
+    // kinds inside `mask`; weights are re-normalised over the eligible
+    // candidates only. Rolls the RNG exactly once when a candidate exists,
+    // not at all when none does. Returns a PowerupDef index, or -1 when
+    // nothing inside the mask would benefit the player.
+    int pickEligiblePowerup(std::uint32_t mask);
+
+    // Test hooks: overwrite player resources / place a power-up directly,
+    // bypassing the eligibility gate (which the spawn paths exercise).
+    void debugSetPlayerState(int hp, int bombs, WeaponClass weapon,
+                             int weaponLevel);
+    void debugSpawnPowerup(int defRef, Vec2 pos) { spawnPowerup(defRef, pos); }
+
     const GameData& data() const { return data_; }
 
 private:
@@ -281,6 +325,20 @@ private:
     void spawnShot(int weaponRef, Vec2 pos, Vec2 aimDir, Team team);
     void spawnVolley(int weaponRef, Vec2 pos, Team team, bool aimAtPlayerPos);
     void spawnPowerup(int defRef, Vec2 pos);
+    // Uncollected power-ups of a kind still on the field (counts toward the
+    // limited-capacity eligibility in canBenefitFromPowerup).
+    int countActivePowerups(PowerupKind kind) const;
+    // Pure current-state benefit (ignores pending copies): the collection
+    // revalidation gate.
+    bool powerupUsefulNow(PowerupKind kind) const;
+    // Scripted/guaranteed reward selection: the intended kind when it is
+    // still useful, else a substitute (weapon family first when that is the
+    // intended category, then the general eligible table). -1 = no useful
+    // reward at all -> the caller skips the drop cleanly.
+    int selectRewardPowerup(PowerupKind intended, bool intendedIsWeapon);
+    // The PowerupKind behind a PowerupDef index (defRef validated by the
+    // caller; falls back to WeaponUp for out-of-range indices).
+    PowerupKind powerupKindOf(int defRef) const;
     void spawnBoss(int defRef);
     // True while a boss whose arena is open sea (arenaOcean) is on screen:
     // land installations must not spawn (they would slide across the water).

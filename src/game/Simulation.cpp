@@ -505,8 +505,13 @@ void Simulation::updatePlayer(float dt) {
 // ---------------------------------------------------------------------------
 // Spawning
 // ---------------------------------------------------------------------------
+// defRef: enemy definition; hpMul/rateMul/evSpeedMul: EVENT-level factors
+// from the stage script; the difficulty modifiers (mods_) are applied
+// exactly once here (hp, fire interval, movement speed) — call sites must
+// pass plain event multipliers, never pre-scaled difficulty values.
 int Simulation::spawnEnemy(int defRef, Vec2 pos, float hpMul, float rateMul,
-                           float, int forceDrop, int formationId, int pathRef) {
+                           float evSpeedMul, int forceDrop, int formationId,
+                           int pathRef) {
     if (defRef < 0 || defRef >= static_cast<int>(data_.enemies.size())) return -1;
     const EnemyDef& def = data_.enemies[static_cast<std::size_t>(defRef)];
     const int i = alloc();
@@ -524,7 +529,12 @@ int Simulation::spawnEnemy(int defRef, Vec2 pos, float hpMul, float rateMul,
     e.rateMul = rateMul * mods_.rateMul;
     e.forceDrop = forceDrop;
     e.enteredView = false;
-    e.move = makeMoveState(def, mods_.speedMul, def.pathRef);
+    // Movement: event speed x difficulty, applied ONCE (v1.0.x silently
+    // ignored the event multiplier here while the formation-leader path
+    // used it; no shipped stage event sets speedMul, so honoring it changes
+    // nothing but the trap). The sortie launch site passes 1 for the event
+    // factor and lets difficulty scale here — never at both places.
+    e.move = makeMoveState(def, evSpeedMul * mods_.speedMul, def.pathRef);
     if (pathRef >= 0 && pathRef < static_cast<int>(data_.paths.size())) {
         e.move.pathRef = pathRef;
         e.move.pattern = data_.paths[static_cast<std::size_t>(pathRef)].points.size() == 4
@@ -559,7 +569,13 @@ void Simulation::spawnShot(int weaponRef, Vec2 pos, Vec2 dir, Team team) {
     e.team = team;
     e.weaponDef = weaponRef;
     e.pos = pos;
-    e.vel = dir * w.speed;
+    // Difficulty projectile pressure (v1.1.0): the ONE place enemy shell
+    // speed is scaled (Hard 1.10 / Ace 1.20; Easy/Normal stay 1.0). Even
+    // at Ace, enemy bullets remain slower than the 230 px/s player so
+    // dodging stays intentional, and player shots are untouched.
+    const float speed =
+        w.speed * (team == Team::Enemy ? mods_.shotSpeedMul : 1.0f);
+    e.vel = dir * speed;
     e.angle = angleOf(e.vel);
     e.rotates = w.rotates;
     e.lifeLeft = w.lifetime;
@@ -652,6 +668,182 @@ void Simulation::spawnPowerup(int defRef, Vec2 pos) {
 }
 
 // ---------------------------------------------------------------------------
+// Power-up eligibility (v1.1.0)
+//
+// One central gate decides whether a power-up is worth offering to the
+// CURRENT player state; every drop path (random, forced, weapon-specific,
+// formation, boss defeat) goes through it. Ineligible items are removed
+// from the weighted table and the weights are re-normalised over what
+// remains — the overall drop TRIGGER probability is unchanged, and no item
+// is ever offered purely for its pickup score.
+// ---------------------------------------------------------------------------
+namespace {
+struct DropEntry {
+    PowerupKind kind;
+    const char* name;
+    int weight;  // shipped relative weights
+};
+// Same relative weights (and order) as the v1.0.x random drop table.
+const DropEntry kDropTable[] = {
+    {PowerupKind::WeaponUp, "powerup_p", 30},
+    {PowerupKind::Spread, "powerup_spread", 12},
+    {PowerupKind::Cannon, "powerup_cannon", 10},
+    {PowerupKind::Rocket, "powerup_rocket", 12},
+    {PowerupKind::Bomb, "powerup_bomb", 16},
+    {PowerupKind::Repair, "powerup_repair", 10},
+    {PowerupKind::Life, "powerup_life", 5},
+};
+
+const char* dropNameForKind(PowerupKind k) {
+    for (const auto& d : kDropTable)
+        if (d.kind == k) return d.name;
+    return "";
+}
+
+// Reward-category test: "would a substitute inside the weapon family keep
+// this reward's intent?" (weapon upgrade / class switch = yes).
+bool isWeaponRewardKind(PowerupKind k) {
+    return k == PowerupKind::WeaponUp || k == PowerupKind::Spread ||
+           k == PowerupKind::Cannon || k == PowerupKind::Rocket;
+}
+}  // namespace
+
+bool Simulation::powerupUsefulNow(PowerupKind kind) const {
+    const PlayerInternal& p = player_;
+    switch (kind) {
+    case PowerupKind::WeaponUp:
+        return p.weaponLevel < weaponClassMaxLevel(p.weapon);
+    case PowerupKind::Spread:
+    case PowerupKind::Cannon:
+    case PowerupKind::Rocket: {
+        const WeaponClass cls = kind == PowerupKind::Spread
+                                    ? WeaponClass::Spread
+                                : kind == PowerupKind::Cannon
+                                    ? WeaponClass::Cannon
+                                    : WeaponClass::Rocket;
+        // A different weapon is always useful (a switch); the equipped one
+        // is useful while it can still level up.
+        return p.weapon != cls || p.weaponLevel < weaponClassMaxLevel(cls);
+    }
+    case PowerupKind::Bomb:
+        return p.bombs < tuning::kBombCap;
+    case PowerupKind::Life:
+        // Lives are uncapped (preserved v1.0.x behaviour), so a 1UP always
+        // increases the count.
+        return true;
+    case PowerupKind::Repair:
+        return p.hp < p.maxHp;
+    }
+    return true;
+}
+
+int Simulation::countActivePowerups(PowerupKind kind) const {
+    int n = 0;
+    for (const auto& e : pool_) {
+        if (!e.alive || e.kind != EKind::Powerup) continue;
+        if (e.powerupDef < 0 ||
+            e.powerupDef >= static_cast<int>(data_.powerups.size()))
+            continue;
+        if (data_.powerups[static_cast<std::size_t>(e.powerupDef)].kind == kind)
+            ++n;
+    }
+    return n;
+}
+
+bool Simulation::canBenefitFromPowerup(PowerupKind kind) const {
+    // Current-state benefit first (no pending copies counted).
+    if (!powerupUsefulNow(kind)) return false;
+    // A limited-capacity slot already claimed by an uncollected pickup on
+    // screen is not "free" either: two bombs must not overshoot the bomb
+    // inventory, two repairs the hull, and stacked upgrades the weapon's
+    // max level. Simple deliberate rule, not a reservation system: the
+    // pending copies of the SAME (and, for weapon levels, of the generic
+    // upgrade that would hit the same weapon) are counted against the cap.
+    const PlayerInternal& p = player_;
+    switch (kind) {
+    case PowerupKind::Bomb:
+        return p.bombs + countActivePowerups(PowerupKind::Bomb) <
+               tuning::kBombCap;
+    case PowerupKind::Repair:
+        return p.hp + countActivePowerups(PowerupKind::Repair) < p.maxHp;
+    case PowerupKind::WeaponUp:
+        return p.weaponLevel + countActivePowerups(PowerupKind::WeaponUp) <
+               weaponClassMaxLevel(p.weapon);
+    case PowerupKind::Spread:
+    case PowerupKind::Cannon:
+    case PowerupKind::Rocket: {
+        const WeaponClass cls = kind == PowerupKind::Spread
+                                    ? WeaponClass::Spread
+                                : kind == PowerupKind::Cannon
+                                    ? WeaponClass::Cannon
+                                    : WeaponClass::Rocket;
+        if (p.weapon != cls) return true;  // a switch: pending copies of it
+                                           // would only land as upgrades and
+                                           // the first one still switches.
+        // Equipped: pending same-class pickups AND generic upgrades all
+        // feed this weapon's level; require visible headroom above them.
+        const int pending = countActivePowerups(kind) +
+                            countActivePowerups(PowerupKind::WeaponUp);
+        return p.weaponLevel + pending < weaponClassMaxLevel(cls);
+    }
+    case PowerupKind::Life:
+        return true;
+    }
+    return true;
+}
+
+PowerupKind Simulation::powerupKindOf(int defRef) const {
+    if (defRef < 0 || defRef >= static_cast<int>(data_.powerups.size()))
+        return PowerupKind::WeaponUp;
+    return data_.powerups[static_cast<std::size_t>(defRef)].kind;
+}
+
+int Simulation::pickEligiblePowerup(std::uint32_t mask) {
+    int total = 0;
+    for (const auto& d : kDropTable)
+        if ((mask & kindBit(d.kind)) != 0 && canBenefitFromPowerup(d.kind))
+            total += d.weight;
+    if (total <= 0) return -1;  // nothing useful: skip without rolling
+    int roll = rng_.rangeInt(0, total - 1);
+    for (const auto& d : kDropTable) {
+        if ((mask & kindBit(d.kind)) == 0) continue;
+        if (!canBenefitFromPowerup(d.kind)) continue;
+        roll -= d.weight;
+        if (roll < 0) {
+            const int ref = data_.findPowerup(d.name);
+            if (ref >= 0) return ref;  // data always ships all seven
+        }
+    }
+    return -1;
+}
+
+int Simulation::selectRewardPowerup(PowerupKind intended,
+                                    bool intendedIsWeapon) {
+    // Preserve the intended item when it is still useful...
+    if (canBenefitFromPowerup(intended)) {
+        const int ref = data_.findPowerup(dropNameForKind(intended));
+        if (ref >= 0) return ref;
+    }
+    // ...else substitute inside the reward category (weapon drops stay
+    // weapon drops), then fall back to any eligible reward. Never a
+    // blanket extra-life substitution: Life keeps its table rarity.
+    if (intendedIsWeapon) {
+        const int w = pickEligiblePowerup(kWeaponFamilyMask);
+        if (w >= 0) return w;
+    }
+    return pickEligiblePowerup(kAllPowerupsMask);
+}
+
+void Simulation::debugSetPlayerState(int hp, int bombs, WeaponClass weapon,
+                                     int weaponLevel) {
+    player_.hp = clamp(hp, 0, player_.maxHp);
+    player_.bombs = clamp(bombs, 0, tuning::kBombCap);
+    player_.weapon = weapon;
+    player_.weaponLevel = clamp(weaponLevel, 1,
+                                weaponClassMaxLevel(weapon));
+}
+
+// ---------------------------------------------------------------------------
 // Formations
 // ---------------------------------------------------------------------------
 void Simulation::updateFormations(float dt) {
@@ -688,10 +880,15 @@ void Simulation::updateFormations(float dt) {
                     }
                 }
                 if (f.anchor.y > 40.0f && f.anchor.y < kPlayH - 80.0f) {
-                    const int drop = rng_.chance(0.5f)
-                        ? data_.findPowerup("powerup_p")
-                        : data_.findPowerup("powerup_bomb");
-                    spawnPowerup(drop, f.anchor);
+                    // Wipe reward = weapon upgrade OR bomb (v1.1.0:
+                    // eligibility-filtered weighted pick over exactly those
+                    // two; if both are spent for this player, fall back to
+                    // any still-useful reward instead of a dead drop).
+                    int drop = pickEligiblePowerup(
+                        kindBit(PowerupKind::WeaponUp) |
+                        kindBit(PowerupKind::Bomb));
+                    if (drop < 0) drop = pickEligiblePowerup(kAllPowerupsMask);
+                    if (drop >= 0) spawnPowerup(drop, f.anchor);
                 }
             }
             f.done = true;
@@ -1113,8 +1310,11 @@ void Simulation::spawnBoss(int defRef) {
         }
         for (int i : toSink) killEnemy(i, false);
     }
-    // First air-group sortie lands shortly after the ship settles in.
-    b.sortieTimer = def.sortieInterval > 0.0f ? def.sortieInterval * 0.55f : 0.0f;
+    // First air-group sortie lands shortly after the ship settles in
+    // (difficulty-scaled like the re-armed intervals below).
+    b.sortieTimer = def.sortieInterval > 0.0f
+                        ? def.sortieInterval * 0.55f * mods_.bossPressureMul
+                        : 0.0f;
     bosses_.push_back(std::move(b));
     events_.push_back({SimEvent::Type::BossSpawned, def.name, defRef, {}});
 }
@@ -1231,7 +1431,15 @@ void Simulation::updateBosses(float dt) {
                 explosions_.push_back({b.pos + Vec2{38, -34}, -0.42f, 2, false});
                 emitSoundAt("explosion_boss", b.pos);
                 if (b.hull >= 0) kill(b.hull);
-                spawnPowerup(data_.findPowerup(def.defeatDrop), b.pos);
+                // Victory reward (v1.1.0): keep the intended category
+                // (every shipped boss drops a weapon upgrade), substitute a
+                // useful weapon-family reward when that is redundant for
+                // this player, and skip cleanly if nothing is useful.
+                const PowerupKind intended =
+                    powerupKindOf(data_.findPowerup(def.defeatDrop));
+                const int drop = selectRewardPowerup(
+                    intended, isWeaponRewardKind(intended));
+                if (drop >= 0) spawnPowerup(drop, b.pos);
                 events_.push_back({SimEvent::Type::BossDefeated, "boss_defeated",
                                    def.hullScore, b.pos});
             }
@@ -1283,14 +1491,23 @@ void Simulation::updateBosses(float dt) {
                         const Vec2 sp =
                             b.pos + Vec2{rng_.range(-30.0f, 30.0f),
                                          rng_.range(-46.0f, -8.0f)};
-                        spawnEnemy(enemyRef, sp, 1.0f, 1.0f, mods_.speedMul, -1, -1);
+                        // Event factors are plain 1.0: spawnEnemy applies
+                        // the difficulty hp/rate/speed mods exactly once.
+                        // (v1.0.x passed mods_.speedMul into the ignored
+                        // parameter here; keeping that with a live
+                        // parameter would double-scale sortie movement.)
+                        spawnEnemy(enemyRef, sp, 1.0f, 1.0f, 1.0f, -1, -1);
                         // Ship launches (drydock) hit the water with a splash.
                         if (data_.enemies[static_cast<std::size_t>(enemyRef)].ship)
                             emitSoundAt("splash", sp);
                     }
                 }
+                // Difficulty compresses the sortie cadence (v1.1.0):
+                // Hard -25%, Ace -44% interval -> noticeably more
+                // reinforcements per boss fight; Easy/Normal unchanged.
                 const float pmul = phase == 0 ? 1.0f : (phase == 1 ? 0.78f : 0.58f);
-                b.sortieTimer = def.sortieInterval * pmul * rng_.range(0.85f, 1.15f);
+                b.sortieTimer = def.sortieInterval * pmul *
+                                mods_.bossPressureMul * rng_.range(0.85f, 1.15f);
             }
         }
 
@@ -1362,7 +1579,9 @@ void Simulation::updateBosses(float dt) {
             if (!pd.extraWeapon.empty()) {
                 b.extraTimer -= dt;
                 if (b.extraTimer <= 0.0f) {
-                    b.extraTimer = pd.extraInterval;
+                    // Difficulty also compresses the heavy phase weapon
+                    // (v1.1.0 bossPressureMul; 1.0 keeps Easy/Normal).
+                    b.extraTimer = pd.extraInterval * mods_.bossPressureMul;
                     spawnVolley(data_.findWeapon(pd.extraWeapon), b.pos,
                                 Team::Enemy, true);
                     emitSound("enemy_gun");
@@ -1546,27 +1765,36 @@ void Simulation::resolveCollisions() {
             Entity& pu = pool_[static_cast<std::size_t>(p.target)];
             if (!pu.alive || pu.kind != EKind::Powerup || !player_.alive) continue;
             const PowerupDef& def = data_.powerups[static_cast<std::size_t>(pu.powerupDef)];
+            // Collection-time revalidation (v1.1.0): a pickup that became
+            // redundant after spawning (player hit full health / filled the
+            // bomb inventory / maxed the weapon while it drifted in) is NOT
+            // consumed: no state change, no score-only award, no sound. It
+            // keeps drifting and expires on its own — visible power-ups are
+            // never silently transformed or deleted mid-flight. (Spawning
+            // already avoids such duplicates via the pending-count gate;
+            // this is the last-resort overflow guard.)
+            if (!powerupUsefulNow(def.kind)) continue;
             switch (def.kind) {
-            case PowerupKind::WeaponUp: {
-                const int maxLv = weaponClassMaxLevel(player_.weapon);
-                if (player_.weaponLevel < maxLv) ++player_.weaponLevel;
-                else addScore(200);
+            case PowerupKind::WeaponUp:
+                ++player_.weaponLevel;  // revalidated: below max level
                 break;
-            }
             case PowerupKind::Spread:
                 if (player_.weapon != WeaponClass::Spread) player_.weapon = WeaponClass::Spread,
                     player_.weaponLevel = 1;
-                else player_.weaponLevel = std::min(player_.weaponLevel + 1, 2);
+                else player_.weaponLevel = std::min(
+                    player_.weaponLevel + 1, weaponClassMaxLevel(WeaponClass::Spread));
                 break;
             case PowerupKind::Cannon:
                 if (player_.weapon != WeaponClass::Cannon) player_.weapon = WeaponClass::Cannon,
                     player_.weaponLevel = 1;
-                else player_.weaponLevel = std::min(player_.weaponLevel + 1, 2);
+                else player_.weaponLevel = std::min(
+                    player_.weaponLevel + 1, weaponClassMaxLevel(WeaponClass::Cannon));
                 break;
             case PowerupKind::Rocket:
                 if (player_.weapon != WeaponClass::Rocket) player_.weapon = WeaponClass::Rocket,
                     player_.weaponLevel = 1;
-                else player_.weaponLevel = std::min(player_.weaponLevel + 1, 2);
+                else player_.weaponLevel = std::min(
+                    player_.weaponLevel + 1, weaponClassMaxLevel(WeaponClass::Rocket));
                 break;
             case PowerupKind::Bomb:
                 player_.bombs = std::min(player_.bombs + 1, tuning::kBombCap);
@@ -1750,28 +1978,26 @@ void Simulation::killEnemy(int i, bool byPlayer) {
                               1.5f});
     }
 
-    // Drops.
+    // Drops (v1.1.0): every path runs the central eligibility gate. The
+    // drop TRIGGER chance below is unchanged — only the CONTENTS of the
+    // weighted table adapt to what would actually help the player.
     if (forceDrop >= 0) {
-        spawnPowerup(forceDrop, pos);
+        // Scripted/guaranteed reward: intended item, else same-category
+        // substitute, else any eligible reward; skip only if none.
+        const PowerupKind intended = powerupKindOf(forceDrop);
+        const int drop = selectRewardPowerup(intended,
+                                             isWeaponRewardKind(intended));
+        if (drop >= 0) spawnPowerup(drop, pos);
     } else if (def.dropChance > 0.0f && rng_.chance(def.dropChance)) {
         if (def.dropKind == DropKind::WeaponSpecific) {
-            spawnPowerup(data_.findPowerup(def.dropWeapon), pos);
+            const int drop = selectRewardPowerup(
+                powerupKindOf(data_.findPowerup(def.dropWeapon)), true);
+            if (drop >= 0) spawnPowerup(drop, pos);
         } else {
-            // Weighted random drop table.
-            static const int weights[] = {30, 12, 10, 12, 16, 10, 5};  // WeaponUp, Spread, Cannon, Rocket, Bomb, Repair, Life
-            int total = 0;
-            for (int wt : weights) total += wt;
-            int roll = rng_.rangeInt(0, total - 1);
-            int idx = 0;
-            for (int k = 0; k < 7; ++k) {
-                roll -= weights[k];
-                if (roll < 0) { idx = k; break; }
-            }
-            static const char* dropNames[] = {"powerup_p", "powerup_spread",
-                                              "powerup_cannon", "powerup_rocket",
-                                              "powerup_bomb", "powerup_repair",
-                                              "powerup_life"};
-            spawnPowerup(data_.findPowerup(dropNames[idx]), pos);
+            // Weighted random drop table (weights in kDropTable), filtered
+            // to eligible candidates and re-normalised.
+            const int drop = pickEligiblePowerup(kAllPowerupsMask);
+            if (drop >= 0) spawnPowerup(drop, pos);
         }
     }
 
