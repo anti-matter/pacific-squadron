@@ -58,9 +58,11 @@ jobs:
         run: |
           curl -sL -o "$RUNNER_TEMP/sdl3.zip" \
             "https://github.com/libsdl-org/SDL/releases/download/release-${SDL_VERSION}/SDL3-devel-${SDL_VERSION}-mingw.zip"
-          # bsdtar (shipped with Windows) extracts zip archives; the
-          # windows-latest image has no `unzip` binary.
-          tar -xf "$RUNNER_TEMP/sdl3.zip" -C "$GITHUB_WORKSPACE/sdl3"
+          # No `unzip` on windows-latest, and the Git-bash `tar` is GNU
+          # tar, which misparses D:\... paths as remote hosts. Python's
+          # zipfile handles native Windows paths.
+          mkdir -p "$GITHUB_WORKSPACE/sdl3"
+          python -m zipfile -e "$RUNNER_TEMP/sdl3.zip" "$GITHUB_WORKSPACE/sdl3"
 
       - name: Configure
         run: |
