@@ -293,7 +293,7 @@ stage 3 and runs through its boss fight.
 | ------------- | --------------------- | ------------------------------ |
 | Move          | WASD / Arrows         | Left stick                     |
 | Fire          | Space                 | A (South) / Right shoulder     |
-| Bomb (special)| Shift / Ctrl          | B (East) / Left shoulder       |
+| Bomb (special)| Shift / Ctrl (either hand) | B (East) / Left shoulder       |
 | Pause         | Esc / P               | Start                          |
 | Confirm / Back| Enter / Space, Esc    | A / B, Select                  |
 | Debug overlay | F3                    | —                              |
@@ -327,12 +327,12 @@ projectiles are 1.2x and still cap out below player speed).
 
 Four tiers, selectable in Options (keyboard or gamepad, persisted):
 
-| Tier   | hpMul | rateMul (fire **interval**) | speedMul (movement + scroll) | shotSpeedMul (enemy projectile speed) | bossPressureMul (sortie / phase-weapon interval) |
-| ------ | ----: | --------------------------: | ---------------------------: | ------------------------------------: | -----------------------------------------------: |
-| EASY   |  0.80 |                        1.35 |                         0.90 |                                  1.00 |                                             1.00 |
-| NORMAL |  1.00 |                        1.00 |                         1.00 |                                  1.00 |                                             1.00 |
-| HARD   |  1.40 |                    0.5414   |                         1.20 |                                  1.10 |                                             0.75 |
-| ACE    |  1.55 |                    0.4070   |                         1.30 |                                  1.20 |                                        0.5639 |
+| Tier   | hpMul | rateMul (fire **interval**) | speedMul (movement + scroll) | shotSpeedMul (enemy projectile speed) | bossPressureMul (sortie / phase-weapon interval) | lifeDropMul (1UP weight) |
+| ------ | ----: | --------------------------: | ---------------------------: | ------------------------------------: | -----------------------------------------------: | -----------------------: |
+| EASY   |  0.80 |                        1.35 |                         0.90 |                                  1.00 |                                             1.00 |                     1.00 |
+| NORMAL |  1.00 |                        1.00 |                         1.00 |                                  1.00 |                                             1.00 |                     1.00 |
+| HARD   |  1.40 |                    0.5414   |                         1.20 |                                  1.10 |                                             0.75 |                     0.50 |
+| ACE    |  1.55 |                    0.4070   |                         1.30 |                                  1.20 |                                        0.5639 |                     0.50 |
 
 `rateMul` is an enemy fire **interval** multiplier (lower = more lead per
 second). v1.1.0 revised HARD from the shipped 0.72 interval to `0.72/1.33`
@@ -364,7 +364,10 @@ player —
 - **weapon-specific pickups** (spread / cannon / rocket) are always valid as
   a class switch, upgrade the equipped class while it can level up, and are
   never offered for an equipped max-level class;
-- **1UPs** stay useful (lives are uncapped) and keep their table rarity.
+- **1UPs** stay useful (lives are uncapped) and keep their table rarity,
+  except on HARD/ACE, where their drop weight is halved (`lifeDropMul` in
+  `Game::modsFor()`) and they are gated out entirely until level 4 and a
+  cumulative 100,000 points (`lifeMinStageIndex` / `lifeMinScore`).
 
 The random drop table keeps its shipped weights (P 30 / spread 12 /
 cannon 10 / rocket 12 / bomb 16 / repair 10 / life 5) but re-normalises over

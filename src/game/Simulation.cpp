@@ -729,8 +729,13 @@ bool Simulation::powerupUsefulNow(PowerupKind kind) const {
         return p.bombs < tuning::kBombCap;
     case PowerupKind::Life:
         // Lives are uncapped (preserved v1.0.x behaviour), so a 1UP always
-        // increases the count.
-        return true;
+        // increases the count -- except on Hard/Ace, where 1UPs are gated
+        // out until level 4 and a cumulative 100,000 points. score_ is the
+        // run total here: Game carries it across stages via setScore().
+        // Gating here (not only in canBenefitFromPowerup) also blocks
+        // collection of any 1UP that somehow spawned while gated.
+        return stageIndex_ >= mods_.lifeMinStageIndex &&
+               score_ >= mods_.lifeMinScore;
     case PowerupKind::Repair:
         return p.hp < p.maxHp;
     }
@@ -787,6 +792,8 @@ bool Simulation::canBenefitFromPowerup(PowerupKind kind) const {
         return p.weaponLevel + pending < weaponClassMaxLevel(cls);
     }
     case PowerupKind::Life:
+        // No pending-copy capacity for lives; the stage/score gate is
+        // already applied via powerupUsefulNow above.
         return true;
     }
     return true;
@@ -799,17 +806,26 @@ PowerupKind Simulation::powerupKindOf(int defRef) const {
 }
 
 int Simulation::pickEligiblePowerup(std::uint32_t mask) {
-    int total = 0;
+    // Extra lives are the only kind whose weight is difficulty-scaled
+    // (lifeDropMul: 0.5 on Hard/Ace, 1.0 elsewhere), so the effective
+    // weights are fractional -- roll on a float total instead of integers.
+    const auto effectiveWeight = [this](PowerupKind kind, int weight) {
+        return kind == PowerupKind::Life
+                   ? static_cast<float>(weight) *
+                         std::max(0.0f, mods_.lifeDropMul)
+                   : static_cast<float>(weight);
+    };
+    float total = 0.0f;
     for (const auto& d : kDropTable)
         if ((mask & kindBit(d.kind)) != 0 && canBenefitFromPowerup(d.kind))
-            total += d.weight;
-    if (total <= 0) return -1;  // nothing useful: skip without rolling
-    int roll = rng_.rangeInt(0, total - 1);
+            total += effectiveWeight(d.kind, d.weight);
+    if (total <= 0.0f) return -1;  // nothing useful: skip without rolling
+    float roll = rng_.range(0.0f, total);
     for (const auto& d : kDropTable) {
         if ((mask & kindBit(d.kind)) == 0) continue;
         if (!canBenefitFromPowerup(d.kind)) continue;
-        roll -= d.weight;
-        if (roll < 0) {
+        roll -= effectiveWeight(d.kind, d.weight);
+        if (roll < 0.0f) {
             const int ref = data_.findPowerup(d.name);
             if (ref >= 0) return ref;  // data always ships all seven
         }

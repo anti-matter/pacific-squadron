@@ -89,21 +89,33 @@ void test_difficulty_ladder() {
     const DifficultyMods a = Game::modsFor(Difficulty::Ace);
 
     // Easy and Normal are bit-identical to the shipped v1.0.x tuning, with
-    // the two new v1.1.0 fields neutral (1.0).
+    // the new v1.1.0 fields neutral (1.0).
     CHECK(e.hpMul == 0.8f && e.rateMul == 1.35f && e.speedMul == 0.9f);
     CHECK(e.shotSpeedMul == 1.0f && e.bossPressureMul == 1.0f);
+    CHECK(e.lifeDropMul == 1.0f);
+    CHECK(e.lifeMinStageIndex == 0 && e.lifeMinScore == 0);
     CHECK(n.hpMul == 1.0f && n.rateMul == 1.0f && n.speedMul == 1.0f);
     CHECK(n.shotSpeedMul == 1.0f && n.bossPressureMul == 1.0f);
+    CHECK(n.lifeDropMul == 1.0f);
+    CHECK(n.lifeMinStageIndex == 0 && n.lifeMinScore == 0);
 
     // Revised Hard pins.
     CHECK(h.hpMul == 1.4f);
     CHECK(h.speedMul == 1.2f);
     CHECK(h.shotSpeedMul == 1.1f);
     CHECK(h.bossPressureMul == 0.75f);
+    // Extra-life drops are halved on the harder tiers (1UPs were far too
+    // frequent there); Easy/Normal keep the shipped weight.
+    CHECK(h.lifeDropMul == 0.5f);
+    // ...and gated out entirely until level 4 (stage index 3) and a
+    // cumulative 100,000 points.
+    CHECK(h.lifeMinStageIndex == 3 && h.lifeMinScore == 100000);
     // Ace pins.
     CHECK(a.hpMul == 1.55f);
     CHECK(a.speedMul == 1.3f);
     CHECK(a.shotSpeedMul == 1.2f);
+    CHECK(a.lifeDropMul == 0.5f);
+    CHECK(a.lifeMinStageIndex == 3 && a.lifeMinScore == 100000);
 
     // Firing INTERVAL steps: the shipped Hard interval (0.72) divided by
     // 1.33 per tier -> +33% enemy firing frequency at each step, ~77%

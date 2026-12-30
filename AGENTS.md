@@ -406,11 +406,17 @@ Four tiers — `Difficulty::Easy/Normal/Hard/Ace` (numeric values persist in
 `Game::modsFor()` (src/game/Game.cpp) and is pinned value-for-value by
 `tests/test_difficulty.cpp`: Easy/Normal keep the shipped tuning; Hard took
 a +33% firing-frequency step (`rateMul 0.72/1.33`), Ace a second one
-(`0.72/1.33²`) plus hp 1.40/1.55, movement 1.20/1.30 and the two NEW
+(`0.72/1.33²`) plus hp 1.40/1.55, movement 1.20/1.30 and the NEW
 `DifficultyMods` fields: `shotSpeedMul` (enemy projectile speed, applied
-once in `spawnShot`, team-gated) and `bossPressureMul` (boss sortie and
-phase-extra-weapon intervals; sortie launches scale with it, Easy/Normal
-stay 1.0 so those tiers are bit-identical to v1.0.x).
+once in `spawnShot`, team-gated), `bossPressureMul` (boss sortie and
+phase-extra-weapon intervals; sortie launches scale with it) and
+`lifeDropMul` (extra-life drop weight in `pickEligiblePowerup`; 0.5 on
+Hard/Ace, halving the far-too-frequent 1UPs there), plus the 1UP gate
+`lifeMinStageIndex` / `lifeMinScore` (Hard/Ace: no 1UPs until stage index
+3 / level 4 and a cumulative 100,000 points — `score_` is the run total
+because `Game::finishStage` carries it via `setScore()`; Easy/Normal
+0/0 = ungated). Easy/Normal stay 1.0 on all three so those tiers are
+bit-identical to v1.0.x.
 
 - **Apply every modifier exactly once.** `spawnEnemy`'s hpMul/rateMul/
   evSpeedMul parameters are EVENT-level (stage-script) factors; the
@@ -442,10 +448,13 @@ Rules: bomb < `tuning::kBombCap` (pending bombs included); repair < maxHp
 (pending upgrades AND pending copies of the equipped class count); class
 pickups (spread/cannon/rocket) are eligible as a switch, upgrade the
 equipped class while below its cap, never beyond; 1UPs are always eligible
-(lives stay uncapped — do NOT add a cap here). Weights stay in
+(lives stay uncapped — do NOT add a cap here) except the Hard/Ace
+stage/score gate in `powerupUsefulNow` (see "Difficulty scaling"). Weights stay in
 `kDropTable` (Simulation.cpp) — the shipped relative weights, re-normalised
 over eligible candidates by `pickEligiblePowerup(mask)` (which rolls the
-RNG once, and not at all when nothing is eligible). Every spawn path runs
+RNG once, and not at all when nothing is eligible). The 1UP weight alone
+is difficulty-scaled by `mods_.lifeDropMul` (0.5 on Hard/Ace — see
+"Difficulty scaling"), so `pickEligiblePowerup` rolls on a float total. Every spawn path runs
 the gate: random table, `forceDrop`, `dropKind WeaponSpecific`, formation
 wipes (weapon-or-bomb mask first, then the general table), boss `defeatDrop`
 (`selectRewardPowerup` preserves the reward category first — never a

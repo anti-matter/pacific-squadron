@@ -57,16 +57,24 @@ const char* difficultyName(Difficulty d) {
 // -- about 77% more enemy bullets per second than the ORIGINAL Hard.
 // Health and movement step up more gently (bullet-sponge pressure is not
 // the point); shotSpeedMul tightens dodge windows, and bossPressureMul
-// compresses boss sortie / phase-weapon intervals. The two v1.1.0 fields
-// stay at 1.0 for Easy/Normal so those tiers are bit-identical to v1.0.x.
+// compresses boss sortie / phase-weapon intervals. The v1.1.0 fields stay
+// at 1.0 for Easy/Normal so those tiers are bit-identical to v1.0.x.
+// lifeDropMul halves the extra-life (1UP) drop weight on Hard/Ace: 1UPs
+// were far too frequent on the harder tiers. Hard/Ace also gate 1UPs out
+// entirely until level 4 (stage index 3) and a cumulative 100,000 points
+// (lifeMinStageIndex / lifeMinScore) -- a 1UP at 8,000 points on level 1
+// was reported as far too generous.
 DifficultyMods Game::modsFor(Difficulty d) {
     switch (d) {
-    case Difficulty::Easy:   return {0.8f, 1.35f, 0.9f, 1.0f, 1.0f};
-    case Difficulty::Normal: return {1.0f, 1.0f, 1.0f, 1.0f, 1.0f};
+    case Difficulty::Easy:   return {0.8f, 1.35f, 0.9f, 1.0f, 1.0f, 1.0f,
+                                     0, 0};
+    case Difficulty::Normal: return {1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f,
+                                     0, 0};
     case Difficulty::Hard:
-        return {1.4f, 0.72f / 1.33f, 1.2f, 1.1f, 0.75f};
+        return {1.4f, 0.72f / 1.33f, 1.2f, 1.1f, 0.75f, 0.5f, 3, 100000};
     case Difficulty::Ace:
-        return {1.55f, 0.72f / (1.33f * 1.33f), 1.3f, 1.2f, 0.75f / 1.33f};
+        return {1.55f, 0.72f / (1.33f * 1.33f), 1.3f, 1.2f, 0.75f / 1.33f,
+                0.5f, 3, 100000};
     }
     return {};
 }

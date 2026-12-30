@@ -111,6 +111,15 @@ struct DifficultyMods {
                                   // (applied once, in spawnShot)
     float bossPressureMul = 1.0f; // interval multiplier for boss air sorties
                                   // and phase extra weapons (lower = more)
+    float lifeDropMul = 1.0f;     // extra-life (1UP) drop weight multiplier
+                                  // in pickEligiblePowerup (0.5 = half as
+                                  // often); Easy/Normal stay 1.0
+    // Extra-life gate (Hard/Ace only): 1UPs are ineligible until the run
+    // reaches this stage index (0-based; 3 = level 4) AND this cumulative
+    // run score. 0/0 on Easy/Normal = no gate. Enforced in
+    // powerupUsefulNow, so spawn and collection both respect it.
+    int lifeMinStageIndex = 0;
+    int lifeMinScore = 0;
 };
 
 struct PlayerStateView {
@@ -230,9 +239,12 @@ public:
 
     // Weighted-random pick (the shipped drop weights) among the ELIGIBLE
     // kinds inside `mask`; weights are re-normalised over the eligible
-    // candidates only. Rolls the RNG exactly once when a candidate exists,
-    // not at all when none does. Returns a PowerupDef index, or -1 when
-    // nothing inside the mask would benefit the player.
+    // candidates only. Extra-life drops use their weight scaled by
+    // mods_.lifeDropMul (halved on Hard/Ace) and are gated out entirely
+    // below mods_.lifeMinStageIndex / mods_.lifeMinScore. Rolls the RNG
+    // exactly once when a candidate exists, not at all when none does.
+    // Returns a PowerupDef index, or -1 when nothing inside the mask would
+    // benefit the player.
     int pickEligiblePowerup(std::uint32_t mask);
 
     // Test hooks: overwrite player resources / place a power-up directly,

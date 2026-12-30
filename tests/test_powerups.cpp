@@ -5,6 +5,7 @@
 // are revalidated at collection time (no overflow, no score-only awards).
 #include "test_framework.h"
 
+#include "game/Game.h"
 #include "game/GameData.h"
 #include "game/Simulation.h"
 #include "game/Tuning.h"
@@ -239,6 +240,131 @@ void test_powerup_weighted_selection() {
         const PowerupKind k = data.powerups[static_cast<std::size_t>(fam)].kind;
         CHECK(k == PowerupKind::Spread || k == PowerupKind::Cannon ||
               k == PowerupKind::Rocket);
+    }
+}
+
+// Extra-life (1UP) drops are halved on Hard/Ace (lifeDropMul 0.5) and
+// unchanged on Easy/Normal. Measured over the same maxed-gun state that
+// leaves only weapon switches + 1UPs eligible (switches 34 weight points,
+// 1UP 5 normally, 2.5 on Hard/Ace): the 1UP share must drop well below
+// Normal's, but 1UPs must still occur. Runs at level 4 with 100,000
+// points so the Hard/Ace 1UP gate (see test_powerup_life_gate_hard_ace)
+// is satisfied and only the weight halving is measured.
+void test_powerup_life_drop_halved_on_hard_ace() {
+    GameData data = puData();
+    auto lifeCountFor = [&](Difficulty d) {
+        Simulation sim(data, 4242);
+        sim.startStage(3, Game::modsFor(d));
+        sim.setScore(100000);
+        sim.debugSetPlayerState(3, tuning::kBombCap, WeaponClass::Gun, 3);
+        int lives = 0;
+        for (int i = 0; i < 2000; ++i) {
+            const int ref = sim.pickEligiblePowerup(Simulation::kAllPowerupsMask);
+            CHECK(ref >= 0);
+            if (ref >= 0 &&
+                data.powerups[static_cast<std::size_t>(ref)].kind ==
+                    PowerupKind::Life)
+                ++lives;
+        }
+        return lives;
+    };
+    const int normal = lifeCountFor(Difficulty::Normal);
+    const int easy = lifeCountFor(Difficulty::Easy);
+    const int hard = lifeCountFor(Difficulty::Hard);
+    const int ace = lifeCountFor(Difficulty::Ace);
+    CHECK(normal > 0);
+    CHECK(easy > 0);  // Easy keeps the shipped 1UP weight
+    CHECK(hard > 0);  // halved, not removed
+    CHECK(ace > 0);
+    // Halved weight -> roughly half the 1UP share (expected ratio ~0.53);
+    // require a clear drop (< 3/4 of Normal) with margin both ways.
+    CHECK(hard * 4 < normal * 3);
+    CHECK(ace * 4 < normal * 3);
+    CHECK(hard < normal);
+    CHECK(ace < normal);
+}
+
+// Hard/Ace 1UP gate: no extra life in the first 3 levels, and none until
+// the cumulative run score reaches 100,000 (reported: a 1UP at 8,000
+// points on level 1 under Ace). Easy/Normal are ungated.
+void test_powerup_life_gate_hard_ace() {
+    GameData data = puData();
+    auto canLife = [&](Difficulty d, int stage, int score) {
+        Simulation sim(data, 1);
+        sim.startStage(stage, Game::modsFor(d));
+        sim.setScore(score);
+        return sim.canBenefitFromPowerup(PowerupKind::Life);
+    };
+    // Stage gate: first 3 levels (indices 0-2) blocked, however rich.
+    CHECK(!canLife(Difficulty::Hard, 0, 0));
+    CHECK(!canLife(Difficulty::Hard, 0, 200000));
+    CHECK(!canLife(Difficulty::Hard, 2, 200000));
+    CHECK(!canLife(Difficulty::Ace, 1, 500000));
+    // Score gate: below 100,000 blocked even from level 4 on.
+    CHECK(!canLife(Difficulty::Hard, 3, 0));
+    CHECK(!canLife(Difficulty::Hard, 3, 99999));
+    CHECK(!canLife(Difficulty::Ace, 9, 99999));
+    // Both gates satisfied (boundaries inclusive): allowed.
+    CHECK(canLife(Difficulty::Hard, 3, 100000));
+    CHECK(canLife(Difficulty::Ace, 3, 100000));
+    CHECK(canLife(Difficulty::Hard, 9, 100001));
+    // Easy/Normal keep the ungated behaviour.
+    CHECK(canLife(Difficulty::Easy, 0, 0));
+    CHECK(canLife(Difficulty::Normal, 0, 0));
+    CHECK(canLife(Difficulty::Normal, 2, 8000));
+    // The gate only touches Life: other drops stay eligible on Hard.
+    {
+        Simulation sim(data, 1);
+        sim.startStage(0, Game::modsFor(Difficulty::Hard));
+        sim.debugSetPlayerState(2, 2, WeaponClass::Gun, 1);
+        CHECK(sim.canBenefitFromPowerup(PowerupKind::Bomb));
+        CHECK(sim.canBenefitFromPowerup(PowerupKind::Repair));
+        CHECK(sim.canBenefitFromPowerup(PowerupKind::WeaponUp));
+    }
+    // Weighted picks never yield a 1UP while gated (Life-only mask -> -1).
+    {
+        Simulation sim(data, 4242);
+        sim.startStage(0, Game::modsFor(Difficulty::Ace));
+        sim.setScore(8000);  // the reported repro state
+        sim.debugSetPlayerState(3, tuning::kBombCap, WeaponClass::Gun, 3);
+        CHECK(sim.pickEligiblePowerup(Simulation::kindBit(PowerupKind::Life)) ==
+              -1);
+        for (int i = 0; i < 200; ++i) {
+            const int ref = sim.pickEligiblePowerup(Simulation::kAllPowerupsMask);
+            CHECK(ref >= 0);
+            if (ref >= 0)
+                CHECK(data.powerups[static_cast<std::size_t>(ref)].kind !=
+                      PowerupKind::Life);
+        }
+    }
+    // Collection revalidation: a (debug-spawned) 1UP parked on the player
+    // is not consumed while gated, and is consumed once ungated.
+    const Vec2 playerPos = {192.0f, 430.0f};
+    {
+        Simulation sim(data, 11);
+        sim.startStage(0, Game::modsFor(Difficulty::Ace));
+        sim.setScore(8000);
+        const int livesBefore = sim.lives();
+        const int scoreBefore = sim.score();
+        sim.debugSpawnPowerup(data.findPowerup("powerup_life"), playerPos);
+        for (int f = 0; f < 30; ++f) {
+            sim.setPlayerIntent({0, 0}, false, false);
+            sim.update();
+        }
+        CHECK(sim.lives() == livesBefore);
+        CHECK(sim.score() == scoreBefore);  // no pickup award either
+    }
+    {
+        Simulation sim(data, 11);
+        sim.startStage(3, Game::modsFor(Difficulty::Ace));
+        sim.setScore(100000);
+        const int livesBefore = sim.lives();
+        sim.debugSpawnPowerup(data.findPowerup("powerup_life"), playerPos);
+        for (int f = 0; f < 30; ++f) {
+            sim.setPlayerIntent({0, 0}, false, false);
+            sim.update();
+        }
+        CHECK(sim.lives() == livesBefore + 1);
     }
 }
 
