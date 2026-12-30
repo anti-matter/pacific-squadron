@@ -166,6 +166,14 @@ SDL_VIDEODRIVER=dummy ./build/pacific-squadron
   ~1 s after the stage intro ends, before the 2 s hold expires).
 - `WWII_SMOKE_BOMB_AT=8,9.5` = press the BOMB special at those **sim** times
   (comma-separated) — headless verification of bomb effects.
+- `WWII_DIFFICULTY=2` = force the difficulty tier (0..3 = Easy/Normal/Hard/
+  Ace, invalid -> Normal) regardless of the settings file; smoke logs print
+  `[smoke] difficulty=` and one `[smoke] t=.. state=.. stage=..` line per
+  state/stage change (campaign-chain verification without a display).
+- `WWII_SMOKE_TURBO=1` = burn the sim clock in a batched loop (no
+  present/pacing) — full-campaign smokes finish in seconds. Never combine
+  with `WWII_SMOKE_SHOT` (screenshots disable turbo automatically); FPS-
+  dependent presentation is meaningless in this mode.
 - `WWII_SMOKE_SHOT_AT` is **real elapsed time**, not stage time (~2–3 s
   offset; the splash gate + intro eat a few seconds).
 - `WWII_BOSS_NOW` skips to the current stage's boss. Note it spawns the boss
@@ -187,7 +195,8 @@ SDL_VIDEODRIVER=dummy ./build/pacific-squadron
   `shade`, `mix24`, `mixPacked`, `outlineSilhouette`, `softBlendEllipse`).
 - `src/app/Application.cpp` — rendering, menus/help, smoke harness.
 - `assets/data/{weapons,enemies,bosses,stages,anims,...}/*.json`.
-- `tests/test_data.cpp` — data pins (see below).
+- `tests/test_data.cpp` — data pins (see below); `tests/test_difficulty.cpp`
+  and `tests/test_powerups.cpp` — the v1.1.0 ladder/eligibility pins.
 
 ## Sprite system rules
 
@@ -390,6 +399,70 @@ SDL_VIDEODRIVER=dummy ./build/pacific-squadron
   Post-`bossTime` events DO fire
   during the boss window — use them for in-fight bomber/elite waves.
 
+## Difficulty scaling (v1.1.0)
+
+Four tiers — `Difficulty::Easy/Normal/Hard/Ace` (numeric values persist in
+`settings.json`; NEVER renumber, only append). The modifier table lives in
+`Game::modsFor()` (src/game/Game.cpp) and is pinned value-for-value by
+`tests/test_difficulty.cpp`: Easy/Normal keep the shipped tuning; Hard took
+a +33% firing-frequency step (`rateMul 0.72/1.33`), Ace a second one
+(`0.72/1.33²`) plus hp 1.40/1.55, movement 1.20/1.30 and the NEW
+`DifficultyMods` fields: `shotSpeedMul` (enemy projectile speed, applied
+once in `spawnShot`, team-gated), `bossPressureMul` (boss sortie and
+phase-extra-weapon intervals; sortie launches scale with it) and
+`lifeDropMul` (extra-life drop weight in `pickEligiblePowerup`; 0.5 on
+Hard/Ace, halving the far-too-frequent 1UPs there), plus the 1UP gate
+`lifeMinStageIndex` / `lifeMinScore` (Hard/Ace: no 1UPs until stage index
+3 / level 4 and a cumulative 100,000 points — `score_` is the run total
+because `Game::finishStage` carries it via `setScore()`; Easy/Normal
+0/0 = ungated). Easy/Normal stay 1.0 on all three so those tiers are
+bit-identical to v1.0.x.
+
+- **Apply every modifier exactly once.** `spawnEnemy`'s hpMul/rateMul/
+  evSpeedMul parameters are EVENT-level (stage-script) factors; the
+  difficulty mods are folded in inside `spawnEnemy` itself. Call sites pass
+  plain event values (the boss sortie launch passes 1.0 — v1.0.x passed
+  `mods_.speedMul` into a parameter that was silently ignored; making it
+  live without fixing the call would double-scale sortie movement).
+  `formationLeadState` gets the same event×difficulty product for anchors.
+- `speedMul` also scales the world scroll (`director_.setScrollMul`) —
+  that is the ONE scroll clock (terrain and ground units can never diverge;
+  test_ground_scroll now pins all four tiers of the real ladder).
+- Settings: `difficultyFromInt()` (src/game/Game.cpp) validates persisted
+  ints (invalid -> Normal); the Options menu clamps with `kDifficultyCount`.
+  Headless runs force a tier with `WWII_DIFFICULTY=<0..3>` (app layer,
+  applied after loadSettings; the `[smoke] difficulty=` log line confirms,
+  and `[smoke] t=.. state=.. stage=..` lines trace every state transition
+  for campaign validation).
+- The old `addScore(200)` maxed-weapon-upgrade bonus is GONE (see below) —
+  do not resurrect score-only pickups.
+
+## Power-up eligibility (v1.1.0)
+
+One gate decides whether a pickup may spawn:
+`Simulation::canBenefitFromPowerup(kind)` (spawn-time: counts uncollected
+copies of the same limited item on screen against the cap) and the private
+`powerupUsefulNow` (collection revalidation, ignores pending copies).
+Rules: bomb < `tuning::kBombCap` (pending bombs included); repair < maxHp
+(pending repairs); generic upgrade < `weaponClassMaxLevel(equipped)`
+(pending upgrades AND pending copies of the equipped class count); class
+pickups (spread/cannon/rocket) are eligible as a switch, upgrade the
+equipped class while below its cap, never beyond; 1UPs are always eligible
+(lives stay uncapped — do NOT add a cap here) except the Hard/Ace
+stage/score gate in `powerupUsefulNow` (see "Difficulty scaling"). Weights stay in
+`kDropTable` (Simulation.cpp) — the shipped relative weights, re-normalised
+over eligible candidates by `pickEligiblePowerup(mask)` (which rolls the
+RNG once, and not at all when nothing is eligible). The 1UP weight alone
+is difficulty-scaled by `mods_.lifeDropMul` (0.5 on Hard/Ace — see
+"Difficulty scaling"), so `pickEligiblePowerup` rolls on a float total. Every spawn path runs
+the gate: random table, `forceDrop`, `dropKind WeaponSpecific`, formation
+wipes (weapon-or-bomb mask first, then the general table), boss `defeatDrop`
+(`selectRewardPowerup` preserves the reward category first — never a
+blanket 1UP substitution). A pickup that went redundant mid-flight is
+skipped at collection (no kill, no +50 score, no event): it drifts on and
+expires; do NOT transform or delete visible pickups. Test hooks:
+`debugSetPlayerState` / `debugSpawnPowerup`.
+
 ## Help screen
 
 `renderHelp()` / `renderHelpCatalog()` in `Application.cpp`; pages defined
@@ -442,6 +515,14 @@ boss window; Victory follows the last stage. Level 9 TRUK LAGOON (SUPER
 BATTLESHIP, Yamato-class at anchor) is documented in `test_data.cpp` pins.
 The boss-index-1 "SKY FORTRESS GX-7" remains as an early-stage set piece;
 the finale is a distinct boss (index 9).
+
+**v1.1.0 — difficulty & power-up release**: Hard re-balanced (+33% enemy
+firing frequency and harder still), the new ACE tier appended (+33% again,
+≈ +77% over the original Hard), and every power-up drop routed through the
+central eligibility gate. Tuning lives in `Game::modsFor()` /
+`kDropTable`; rules in "Difficulty scaling" and "Power-up eligibility"
+above. Human playtest pass on the new tiers still pending (automated
+validation pins the numbers, not the feel).
 
 ## Gotchas
 

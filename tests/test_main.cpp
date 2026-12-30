@@ -26,6 +26,18 @@ int main() {
     test_menu_confirm_sfx();
     test_shipped_data();
     test_input_gamepad_axes();
+    test_input_special_both_sides();
+    test_difficulty_ladder();
+    test_difficulty_application();
+    test_difficulty_boss_pressure();
+    test_difficulty_selection();
+    test_powerup_eligibility();
+    test_powerup_weighted_selection();
+    test_powerup_life_drop_halved_on_hard_ace();
+    test_powerup_life_gate_hard_ace();
+    test_powerup_enemy_drops();
+    test_powerup_guaranteed_rewards();
+    test_powerup_pickup_revalidation();
     std::printf("%d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

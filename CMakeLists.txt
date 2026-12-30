@@ -6,7 +6,7 @@ cmake_minimum_required(VERSION 3.20)
 # bundle plist (CFBundleVersion / CFBundleShortVersionString). Format is
 # major.minor.bugfix.
 project(wwii_fighter
-    VERSION 1.0.2
+    VERSION 1.1.0
     DESCRIPTION "WWII-inspired 2D vertical-scrolling arcade shooter"
     LANGUAGES C CXX)
 
@@ -307,7 +307,9 @@ add_executable(wwii_tests
     tests/test_data.cpp
     tests/test_input.cpp
     tests/test_sfx.cpp
-    tests/test_menu.cpp)
+    tests/test_menu.cpp
+    tests/test_difficulty.cpp
+    tests/test_powerups.cpp)
 target_link_libraries(wwii_tests PRIVATE gamecore SDL3::SDL3)
 target_sources(wwii_tests PRIVATE src/audio/ProceduralSfx.cpp src/input/Input.cpp)
 target_set_warnings(wwii_tests)

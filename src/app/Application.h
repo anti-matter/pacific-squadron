@@ -97,6 +97,9 @@ private:
     std::string currentMusic_;
     float smokeTime_ = 0.0f;
     float smokeElapsed_ = 0.0f;
+    bool smokeTurbo_ = false;  // WWII_SMOKE_TURBO: batched headless clock
+    int smokeLastLoggedState_ = -1;  // [smoke] transition-log bookkeeping
+    int smokeLastLoggedStage_ = -1;
     bool smokeBoss_ = false;
     bool smokeNoAuto_ = false;  // idle manual player (no autopilot fire/weave)
     bool smokePopTest_ = false;  // WWII_SMOKE_POP: inject edge-case popups

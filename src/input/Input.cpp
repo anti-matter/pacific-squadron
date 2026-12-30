@@ -78,7 +78,10 @@ void Input::setDefaults() {
     bindings_[static_cast<int>(Action::Fire)].keys = {key("Space")};
     bindings_[static_cast<int>(Action::Fire)].padButtons = {
         SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER};
-    bindings_[static_cast<int>(Action::Special)].keys = {key("Left Shift"), key("Left Ctrl")};
+    bindings_[static_cast<int>(Action::Special)].keys = {key("Left Shift"),
+                                                         key("Right Shift"),
+                                                         key("Left Ctrl"),
+                                                         key("Right Ctrl")};
     bindings_[static_cast<int>(Action::Special)].padButtons = {
         SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER};
     bindings_[static_cast<int>(Action::Pause)].keys = {key("Escape"), key("P")};
@@ -214,6 +217,19 @@ bool Input::loadBindings(const std::string& path) {
         }
         if (e.contains("buttons") && e["buttons"].is_array()) {
             b.padButtons = e["buttons"].get<std::vector<int>>();
+        }
+    }
+    // Saved bindings predate the right-hand Special keys; there is no
+    // rebind UI, so the file is a snapshot of the old defaults. Restore
+    // Right Shift / Right Ctrl for Special (bomb) so saved files gain
+    // them after upgrade, exactly like the Back/D-pad restores below.
+    {
+        Binding& special = bindings_[static_cast<int>(Action::Special)];
+        for (const char* name : {"Right Shift", "Right Ctrl"}) {
+            const int k = static_cast<int>(SDL_GetKeyFromName(name));
+            if (k != 0 && std::find(special.keys.begin(), special.keys.end(), k) ==
+                             special.keys.end())
+                special.keys.push_back(k);
         }
     }
     // Saved bindings predate the B=Back default; there is no rebind UI, so

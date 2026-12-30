@@ -4,6 +4,9 @@
 
 #include <SDL3/SDL.h>
 
+#include <filesystem>
+#include <fstream>
+
 using namespace ww;
 
 // Guards the sint16-normalization fix: raw SDL axis units compared against a
@@ -101,4 +104,48 @@ void test_input_gamepad_axes() {
     CHECK(!in.held(Action::Fire));
     CHECK(!in.held(Action::MoveRight));
     CHECK(in.padStickX == 0.0f);
+}
+
+// The bomb (Special) must work from either hand: Right Shift and Right Ctrl
+// are defaults, and saved binding files written before they existed gain
+// them on load (no rebind UI, so loadBindings restores them).
+void test_input_special_both_sides() {
+    const int leftShift = static_cast<int>(SDL_GetKeyFromName("Left Shift"));
+    const int rightShift = static_cast<int>(SDL_GetKeyFromName("Right Shift"));
+    const int leftCtrl = static_cast<int>(SDL_GetKeyFromName("Left Ctrl"));
+    const int rightCtrl = static_cast<int>(SDL_GetKeyFromName("Right Ctrl"));
+    CHECK(leftShift != 0 && rightShift != 0 && leftCtrl != 0 && rightCtrl != 0);
+    CHECK(rightShift != leftShift && rightCtrl != leftCtrl);
+
+    Input in;
+    in.init();
+    for (const int k : {leftShift, rightShift, leftCtrl, rightCtrl}) {
+        in.onKey(k, true);
+        in.newFrame();
+        CHECK(in.held(Action::Special));
+        CHECK(in.pressedThisFrame(Action::Special));
+        in.onKey(k, false);
+        in.newFrame();
+        CHECK(!in.held(Action::Special));
+    }
+
+    // Pre-fix saved file: Special bound to the left-hand keys only.
+    const std::filesystem::path path =
+        std::filesystem::temp_directory_path() /
+        "pacific_squadron_test_bindings.json";
+    {
+        std::ofstream out(path);
+        out << R"([{"action": "special", "keys": ["Left Shift", "Left Ctrl"],
+                    "buttons": []}])";
+    }
+    Input migrated;
+    CHECK(migrated.loadBindings(path.string()));
+    std::filesystem::remove(path);
+    migrated.onKey(rightShift, true);
+    migrated.newFrame();
+    CHECK(migrated.held(Action::Special));
+    migrated.onKey(rightShift, false);
+    migrated.onKey(rightCtrl, true);
+    migrated.newFrame();
+    CHECK(migrated.held(Action::Special));
 }

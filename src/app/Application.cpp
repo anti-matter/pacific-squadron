@@ -240,6 +240,12 @@ bool Application::init() {
     }
     game_ = std::make_unique<Game>(data_);
     loadSettings();
+    // Automation hook: WWII_DIFFICULTY=<0..3> forces EASY/NORMAL/HARD/ACE
+    // for headless runs without touching the settings file (invalid values
+    // fall back to NORMAL). Applied after the load, before any stage starts;
+    // it persists only if the player later edits Options and saves.
+    if (const char* dv = SDL_getenv("WWII_DIFFICULTY"))
+        game_->settings().difficulty = difficultyFromInt(SDL_atoi(dv));
     loadHighScores();
     if (game_->settings().fullscreen) renderer_.setFullscreen(true);
     phase("data load");
@@ -292,6 +298,8 @@ bool Application::init() {
     // Headless smoke test hooks (see cmake smoke script).
     if (const char* s = SDL_getenv("WWII_SMOKE")) {
         smokeTime_ = SDL_atof(s);
+        smokeTurbo_ = SDL_getenv("WWII_SMOKE_TURBO") != nullptr;
+        SDL_Log("[smoke] difficulty=%s", difficultyName(game_->settings().difficulty));
         smokeBoss_ = SDL_getenv("WWII_SMOKE_BOSS") != nullptr;
         if (const char* bi = SDL_getenv("WWII_SMOKE_BOSS"))
             smokeBossIdx_ = SDL_atoi(bi) - 1;  // ordinal: 1 -> first boss, 2 -> second
@@ -408,7 +416,11 @@ bool Application::loadSettings() {
     if (j.contains("music")) s.musicVolume = j["music"].get<float>();
     if (j.contains("sfx")) s.sfxVolume = j["sfx"].get<float>();
     if (j.contains("fullscreen")) s.fullscreen = j["fullscreen"].get<bool>();
-    if (j.contains("difficulty")) s.difficulty = static_cast<Difficulty>(j["difficulty"].get<int>());
+    // Difficulty arrives as a raw int from disk: validate BEFORE casting to
+    // the enum (a corrupt or from-the-future value must not index the
+    // modifier table out of bounds). Unknown -> Normal.
+    if (j.contains("difficulty") && j["difficulty"].is_number_integer())
+        s.difficulty = difficultyFromInt(j["difficulty"].get<int>());
     return true;
 }
 
@@ -665,14 +677,26 @@ int Application::run() {
         }
 
         // --- fixed-step update -------------------------------------------
-        const Uint64 now = SDL_GetTicks();
-        float frameDt = static_cast<float>(now - prevTicks) / 1000.0f;
-        prevTicks = now;
+        // WWII_SMOKE_TURBO (with WWII_SMOKE, and never alongside a
+        // screenshot request): burn the fixed-step clock in a batched loop
+        // without present/pace, so multi-minute campaign smokes finish in
+        // headless minutes. Identical sim steps, just fewer wall frames.
+        const bool turbo = smokeTurbo_ && smokeShotPath_.empty();
+        const int kStepCap = turbo ? 900 : 4;
+        float frameDt;
+        if (turbo) {
+            frameDt = static_cast<float>(kStepCap) * kSimDt;
+            prevTicks = SDL_GetTicks();
+        } else {
+            const Uint64 now = SDL_GetTicks();
+            frameDt = static_cast<float>(now - prevTicks) / 1000.0f;
+            prevTicks = now;
+        }
         if (frameDt > 0.0f) fps_ = fps_ * 0.95f + (1.0f / frameDt) * 0.05f;
-        frameDt = std::min(frameDt, 0.1f);
+        if (!turbo) frameDt = std::min(frameDt, 0.1f);  // hitch guard (real frames)
         acc_ += frameDt;
         int steps = 0;
-        while (acc_ >= kSimDt && steps < 4) {
+        while (acc_ >= kSimDt && steps < kStepCap) {
             GameInput gi = buildGameInput();
             if (smokeTime_ > 0.0f && !smokeNoAuto_) {
                 // Autopilot: hold fire, weave, occasionally loop.
@@ -691,6 +715,17 @@ int Application::run() {
             ++steps;
             if (smokeTime_ > 0.0f) {
                 smokeElapsed_ += kSimDt;
+                // Smoke observability: log every game-state transition with
+                // the stage index and boss stage time, so campaign smoke
+                // runs can be verified externally (stage intro -> playing ->
+                // stage complete chains, per-tier pressure).
+                if (static_cast<int>(game_->state()) != smokeLastLoggedState_ ||
+                    game_->stageIndex() != smokeLastLoggedStage_) {
+                    SDL_Log("[smoke] t=%.1f state=%d stage=%d", smokeElapsed_,
+                            static_cast<int>(game_->state()), game_->stageIndex());
+                    smokeLastLoggedState_ = static_cast<int>(game_->state());
+                    smokeLastLoggedStage_ = game_->stageIndex();
+                }
                 if (smokeKillBossAt_ > 0.0f && smokeElapsed_ >= smokeKillBossAt_) {
                     smokeKillBossAt_ = 0.0f;
                     game_->sim().debugKillBosses();
@@ -708,7 +743,7 @@ int Application::run() {
                 if (smokeElapsed_ >= smokeTime_) running_ = false;
             }
         }
-        if (steps == 4) acc_ = 0.0f;  // spiral-of-death guard
+        if (steps == kStepCap) acc_ = 0.0f;  // spiral-of-death guard
 
         consumeGameEvents();
         // WWII_SMOKE_POP: inject awards anchored far off every edge/corner
@@ -740,16 +775,23 @@ int Application::run() {
         updateMusic();
         audio_.pump();
 
-        renderFrame(fps_);
-        // First real frame is on screen: audio is allowed to make sound now
-        // (updateMusic/playGameSound stay gated until this flips).
-        windowShown_ = true;
+        // Turbo smoke: no present, no pacing (see the batched-loop note
+        // above the fixed-step update).
+        if (!turbo) {
+            renderFrame(fps_);
+            // First real frame is on screen: audio is allowed to make sound
+            // now (updateMusic/playGameSound stay gated until this flips).
+            windowShown_ = true;
+        }
         // Explicit frame pacing: some compositors (notably Xwayland) do not
         // block in Present even with vsync enabled, which would otherwise
         // leave the loop spinning near 100% CPU. On hosts where vsync does
         // block, this is a no-op because the frame already took >= 16 ms.
+        // WWII_SMOKE runs are headless validation, not a player experience:
+        // skip the pacing so long campaign smokes finish in wall-clock
+        // minutes rather than the same number of minutes in game time.
         const Uint64 spentMs = SDL_GetTicks() - loopStart;
-        if (spentMs < 16)
+        if (smokeTime_ <= 0.0f && spentMs < 16)
             SDL_Delay(static_cast<Uint32>(16 - spentMs));
         if (SDL_getenv("WWII_KEYLOG")) { static int fc=0; if ((fc++ % 240)==0) SDL_Log("[perf] frame %d fps=%.0f", fc, fps_); }
     }
@@ -1719,10 +1761,10 @@ void Application::renderHighScores() {
 void Application::renderOptions() {
     renderer_.text("OPTIONS", 192.0f, 80.0f, 3, Color::rgb(0xFFD860), true);
     const Settings& s = game_->settings();
-    const char* diffNames[] = {"EASY", "NORMAL", "HARD"};
     char vals[6][24];
-    std::snprintf(vals[0], 24, "%s",
-                  diffNames[std::min(2, static_cast<int>(s.difficulty))]);
+    // difficultyName() covers all four tiers (EASY/NORMAL/HARD/ACE) and
+    // falls back to NORMAL for any out-of-range enum value.
+    std::snprintf(vals[0], 24, "%s", difficultyName(s.difficulty));
     std::snprintf(vals[1], 24, "%d%%",
                   static_cast<int>(s.masterVolume * 100.0f + 0.5f));
     std::snprintf(vals[2], 24, "%d%%",

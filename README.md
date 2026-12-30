@@ -22,9 +22,13 @@ into `assets/` to override the procedural content.
   lose 20% of their hull/components), with brief invincibility.
 - Ten complete stages with distinct terrain, wave scripts, and flagship
   bosses (*Battleship Yamashiro-class* through *Sky Fortress Omega*).
-- Configurable keyboard **and** gamepad controls (persisted to disk), three
-  difficulty levels, high-score table with initials, pause, options, and
-  settings screens.
+- Configurable keyboard **and** gamepad controls (persisted to disk), four
+  difficulty levels (EASY / NORMAL / HARD / ACE, see [Difficulty](#difficulty)),
+  high-score table with initials, pause, options, and settings screens.
+- **Intelligent supply drops** (v1.1.0): power-ups are only offered when they
+  genuinely help — no bombs at full bomb inventory, no repairs at full hull,
+  no upgrades for a maxed weapon; the weighted drop table re-normalises over
+  the useful candidates.
 - **Deterministic fixed-step simulation** (60 Hz) fully decoupled from SDL,
   covered by unit tests and drivable headless for automated smoke tests.
 
@@ -210,7 +214,7 @@ the `VERSION` field of `project(wwii_fighter ...)` at the top of
 
 ```cmake
 project(wwii_fighter
-    VERSION 1.0.0        # <-- bump this line and nothing else
+    VERSION 1.1.0        # <-- bump this line and nothing else
     ...)
 ```
 
@@ -232,10 +236,14 @@ ctest --test-dir build --output-on-failure
 ./build/wwii_tests
 ```
 
-103 checks cover movement, weapons/firing cadence, formations, flight paths,
-collision broadphase + resolution, scoring, level/stage JSON parsing and
-linking, power-ups, boss lifecycle (turrets → armor → hull → death chain →
-power-up drop), and difficulty modifiers.
+~2400 checks cover movement, weapons/firing cadence, formations, flight
+paths, collision broadphase + resolution, scoring, level/stage JSON parsing
+and linking, power-ups and the v1.1.0 eligibility rules (per-kind gates,
+pending-copy capacity counting, weighted selection, scripted/formation/boss
+reward substitution, collection-time revalidation), boss lifecycle (turrets →
+armor → hull → death chain → power-up drop), the four-tier difficulty ladder
+(modifier pins, exactly-once application, boss pressure, settings
+validation), and the options menus.
 
 ### Headless smoke test
 
@@ -257,13 +265,21 @@ SDL_VIDEO_DRIVER=dummy ./build/pacific-squadron
 | `WWII_SMOKE`         | seconds to run, autopilot on, then exit 0         |
 | `WWII_SMOKE_BOSS`    | spawn the first boss definition after 2 s         |
 | `WWII_SMOKE_GOD`     | autopilot flies invincible (full-campaign runs)   |
+| `WWII_SMOKE_TURBO`   | batch the fixed-step clock without present/frame-pacing, so long campaign smokes run in headless seconds (ignore `WWII_SMOKE_SHOT`/`SHOT_AT` with it; identical sim steps) |
 | `WWII_SMOKE_NOAUTO`  | disable autopilot (just run the title/timer)      |
 | `WWII_SMOKE_SHOT`    | path to write a PNG screenshot                    |
 | `WWII_SMOKE_SHOT_AT` | time (s) at which to capture it (default 10)      |
 | `WWII_SMOKE_BOMB_AT` | comma-separated sim times (s) at which to press the BOMB, e.g. `8,9.5` |
 | `WWII_SMOKE_SPLASH_SHOT` | path to write a PNG of the finished loading splash (skips the press-any-key gate, like all `WWII_SMOKE` runs) |
 | `WWII_START_STAGE`   | begin at stage *n* (1-based). With no `WWII_SMOKE` this is a normal hands-on playthrough of that stage; with `WWII_SMOKE` the autopilot starts there too |
+| `WWII_DIFFICULTY`  | force the difficulty tier (0=EASY, 1=NORMAL, 2=HARD, 3=ACE; invalid values fall back to NORMAL). Overrides the saved setting for the run; handy with `WWII_SMOKE` to exercise a tier headlessly |
 | `WWII_BOSS_NOW`      | **not smoke-only** — works in normal runs too: trigger the current stage's own boss ~1 s after the intro (optionally `WWII_BOSS_NOW=<delay s>`). Combine with `WWII_START_STAGE=n` to jump straight to stage *n*'s boss, e.g. `WWII_START_STAGE=5 WWII_BOSS_NOW ./pacific-squadron`. Unlike `WWII_SMOKE_BOSS` (a boss definition by index), the fight, health bar and escorts are exactly as that stage scripts them; applies to the stage you start on, later stages keep their scripted `bossTime` |
+
+During `WWII_SMOKE` runs the harness also logs the active tier
+(`[smoke] difficulty=HARD`) and every game-state/stage transition
+(`[smoke] t=61.0 state=5 stage=3`) so automated campaign validation can
+verify the stage-intro → playing → next-stage (or EnterInitials/Victory)
+chain from the log alone.
 
 Note: run smoke durations that cross a stage's scripted `bossTime` to
 exercise the natural boss-spawn path in stage scripts (stage 1: 86 s,
@@ -277,7 +293,7 @@ stage 3 and runs through its boss fight.
 | ------------- | --------------------- | ------------------------------ |
 | Move          | WASD / Arrows         | Left stick                     |
 | Fire          | Space                 | A (South) / Right shoulder     |
-| Bomb (special)| Shift / Ctrl          | B (East) / Left shoulder       |
+| Bomb (special)| Shift / Ctrl (either hand) | B (East) / Left shoulder       |
 | Pause         | Esc / P               | Start                          |
 | Confirm / Back| Enter / Space, Esc    | A / B, Select                  |
 | Debug overlay | F3                    | —                              |
@@ -304,7 +320,64 @@ per-stage scroll speed are data-driven:
 Current defaults: player speed 230 px/s (instant start/stop, normalised
 diagonals), 10 px hitbox, gun interval 0.14–0.10 s, bullet speed
 380–560 px/s, stage scroll 60 px/s, enemy bullets 80–170 px/s (always
-slower than the player so dodging is intentional).
+slower than the player so dodging is intentional — also at ACE, where
+projectiles are 1.2x and still cap out below player speed).
+
+## Difficulty
+
+Four tiers, selectable in Options (keyboard or gamepad, persisted):
+
+| Tier   | hpMul | rateMul (fire **interval**) | speedMul (movement + scroll) | shotSpeedMul (enemy projectile speed) | bossPressureMul (sortie / phase-weapon interval) | lifeDropMul (1UP weight) |
+| ------ | ----: | --------------------------: | ---------------------------: | ------------------------------------: | -----------------------------------------------: | -----------------------: |
+| EASY   |  0.80 |                        1.35 |                         0.90 |                                  1.00 |                                             1.00 |                     1.00 |
+| NORMAL |  1.00 |                        1.00 |                         1.00 |                                  1.00 |                                             1.00 |                     1.00 |
+| HARD   |  1.40 |                    0.5414   |                         1.20 |                                  1.10 |                                             0.75 |                     0.50 |
+| ACE    |  1.55 |                    0.4070   |                         1.30 |                                  1.20 |                                        0.5639 |                     0.50 |
+
+`rateMul` is an enemy fire **interval** multiplier (lower = more lead per
+second). v1.1.0 revised HARD from the shipped 0.72 interval to `0.72/1.33`
+(≈ +33 % enemy firing frequency over the old HARD) and added ACE at
+`0.72/1.33²` — ≈ +77 % firing pressure over the old HARD, on top of higher
+hull/movement multipliers. The `shotSpeedMul` and `bossPressureMul` columns
+are new v1.1.0 modifiers (Easy/Normal deliberately neutral at 1.0): enemy
+shells travel faster on HARD/ACE, and carrier air sorties / boss phase
+weapons fire on tighter intervals. The values live in `Game::modsFor()`
+(`src/game/Game.cpp`) and are pinned by `tests/test_difficulty.cpp`; each
+modifier is applied exactly once inside `Simulation`. Subjectively, HARD
+should demand constant dodging and good bomb discipline, ACE expert-level
+pattern knowledge — the tier ladder is validated numerically, but playtest
+feedback still decides the feel.
+
+Difficulty is stored as an integer in `settings.json`; out-of-range values
+(corrupt or newer saves) fall back to NORMAL via `difficultyFromInt()`
+rather than indexing invalid tiers.
+
+## Power-ups
+
+Supply drops are eligibility-gated (v1.1.0, `Simulation::canBenefitFromPowerup`):
+a pickup is only offered when collecting it genuinely helps the current
+player —
+
+- **Bomb** only below `tuning::kBombCap`; **Repair** only below full hull;
+  **generic upgrade (P)** only below the equipped weapon's max level
+  (gun 3, others 2, from the central `weaponClassMaxLevel`);
+- **weapon-specific pickups** (spread / cannon / rocket) are always valid as
+  a class switch, upgrade the equipped class while it can level up, and are
+  never offered for an equipped max-level class;
+- **1UPs** stay useful (lives are uncapped) and keep their table rarity,
+  except on HARD/ACE, where their drop weight is halved (`lifeDropMul` in
+  `Game::modsFor()`) and they are gated out entirely until level 4 and a
+  cumulative 100,000 points (`lifeMinStageIndex` / `lifeMinScore`).
+
+The random drop table keeps its shipped weights (P 30 / spread 12 /
+cannon 10 / rocket 12 / bomb 16 / repair 10 / life 5) but re-normalises over
+the eligible candidates; the drop *chance* itself is unchanged. Uncollected
+pickups count against the capacity they would fill (one bomb slot left plus
+one bomb already on screen means no second bomb). Scripted/guaranteed drops
+(forced enemy drops, formation wipes, boss victory drops) substitute a
+useful reward of the same category when the intended one would be dead. A
+pickup that became redundant mid-flight is simply **not collected**: no
+state change, no score-only bonus — it drifts past and expires.
 
 ## Startup & loading
 
