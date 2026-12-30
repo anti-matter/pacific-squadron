@@ -58,7 +58,9 @@ jobs:
         run: |
           curl -sL -o "$RUNNER_TEMP/sdl3.zip" \
             "https://github.com/libsdl-org/SDL/releases/download/release-${SDL_VERSION}/SDL3-devel-${SDL_VERSION}-mingw.zip"
-          unzip -q "$RUNNER_TEMP/sdl3.zip" -d "$GITHUB_WORKSPACE/sdl3"
+          # bsdtar (shipped with Windows) extracts zip archives; the
+          # windows-latest image has no `unzip` binary.
+          tar -xf "$RUNNER_TEMP/sdl3.zip" -C "$GITHUB_WORKSPACE/sdl3"
 
       - name: Configure
         run: |
